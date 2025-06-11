@@ -5,10 +5,28 @@
     "build": {
       "dependsOn": ["^build"],
       "inputs": ["$TURBO_DEFAULT$", ".env*"],
-      "outputs": [".next/**", "!.next/cache/**"]
+      "outputs": [".next/**", "!.next/cache/**", "target/**", "dist/**"]
+    },
+    "build:rust": {
+      "inputs": ["src/**", "Cargo.toml", "Cargo.lock"],
+      "outputs": ["target/release/**"],
+      "cache": true
+    },
+    "dev:rust": {
+      "cache": false,
+      "persistent": true
     },
     "lint": {
       "dependsOn": ["^lint"]
+    },
+    "lint:rust": {
+      "inputs": ["src/**", "Cargo.toml"],
+      "cache": true
+    },
+    "test:rust": {
+      "inputs": ["src/**", "Cargo.toml", "Cargo.lock"],
+      "outputs": ["target/debug/**"],
+      "cache": true
     },
     "check-types": {
       "dependsOn": ["^check-types"]
