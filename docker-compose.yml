@@ -1,0 +1,74 @@
+version: "3.8"
+
+services:
+  gunpla-api:
+    build:
+      context: ./apps/api
+      dockerfile: Dockerfile
+    container_name: gunpla-api
+    environment:
+      - NODE_ENV=production
+      - PORT=8080
+      - FRONTEND_URL=http://gunpla-web:3000
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    networks:
+      - gunpla-network
+    restart: unless-stopped
+
+  gunpla-web:
+    build:
+      context: ./apps/web
+      dockerfile: Dockerfile
+    container_name: gunpla-web
+    environment:
+      - NODE_ENV=production
+      - NEXT_PUBLIC_API_URL=http://gunpla-api:8080
+      - API_URL=http://gunpla-api:8080
+    ports:
+      - "3000:3000"
+    depends_on:
+      gunpla-api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    networks:
+      - gunpla-network
+    restart: unless-stopped
+
+  # Optional: Nginx reverse proxy for production
+  nginx:
+    image: nginx:alpine
+    container_name: gunpla-nginx
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./ssl:/etc/nginx/ssl:ro # Optional: SSL certificates
+    depends_on:
+      - gunpla-web
+      - gunpla-api
+    networks:
+      - gunpla-network
+    restart: unless-stopped
+    profiles:
+      - production # Only start with --profile production
+
+networks:
+  gunpla-network:
+    driver: bridge
+
+volumes:
+  gunpla-data:
+    driver: local

@@ -6,17 +6,34 @@
     "dev": "turbo run dev",
     "lint": "turbo run lint",
     "format": "prettier --write \"**/*.{ts,tsx,md}\"",
-    "check-types": "turbo run check-types"
+    "dev:web": "cd apps/web && npm run dev",
+    "dev:api": "cd apps/api && cargo run",
+    "run:scraper": "cd apps/scraper && cargo run",
+    "start:all": "concurrently \"npm run dev:api\" \"npm run dev:web\"",
+    "build:api": "cd apps/api && cargo build --release",
+    "build:scraper": "cd apps/scraper && cargo build --release",
+    "build:web": "cd apps/web && npm run build",
+    "build:all": "npm run build:api && npm run build:scraper && npm run build:web",
+    "docker:build": "docker-compose build",
+    "docker:up": "docker-compose up -d",
+    "docker:down": "docker-compose down",
+    "docker:logs": "docker-compose logs -f",
+    "docker:prod": "docker-compose --profile production up -d",
+    "deploy:staging": "NODE_ENV=staging docker-compose -f docker-compose.yml -f docker-compose.staging.yml up -d",
+    "deploy:production": "NODE_ENV=production docker-compose -f docker-compose.yml -f docker-compose.prod.yml up -d",
+    "health:check": "curl -f http://localhost:3000/api/health && curl -f http://localhost:8080/health"
   },
   "devDependencies": {
-    "prettier": "^3.5.3",
-    "turbo": "^2.5.4",
-    "typescript": "5.8.2"
+    "@turbo/gen": "^1.12.4",
+    "@types/node": "^20.5.2",
+    "concurrently": "^8.2.2",
+    "prettier": "^3.0.0",
+    "turbo": "latest"
   },
   "engines": {
     "node": ">=18"
   },
-  "packageManager": "npm@11.3.0",
+  "packageManager": "npm@10.0.0",
   "workspaces": [
     "apps/*",
     "packages/*"

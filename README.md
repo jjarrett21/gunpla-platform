@@ -1,84 +1,208 @@
-# Turborepo starter
+update# 🤖 Gunpla Platform
 
-This Turborepo starter is maintained by the Turborepo core team.
+A comprehensive platform for discovering Gundam model kits (Gunpla) and accessing their build instructions. Users can search for specific kits by name and view PDF manuals with step-by-step build instructions.
 
-## Using this example
+## ✨ Features
 
-Run the following command:
+- **🔍 Smart Search**: Search for Gundam kits by name, series, or model number
+- **📄 PDF Manuals**: View build instructions directly in the browser
+- **📊 Model Database**: Browse a comprehensive collection of Gunpla models
+- **🎯 Multi-Source Scraping**: Aggregates data from multiple Gunpla retailers and databases
+- **📱 Responsive UI**: Modern, mobile-friendly interface
 
-```sh
-npx create-turbo@latest
+## 🏗️ Architecture
+
+This is a monorepo containing:
+
+- **Frontend (`apps/web`)**: Next.js React application
+- **API (`apps/api`)**: Rust-based REST API server
+- **Scraper (`apps/scraper`)**: Web scraper for gathering Gunpla data and PDFs
+- **UI (`packages/ui`)**: Shared React components
+
+## 🚀 Quick Start
+
+### Prerequisites
+
+- Node.js 18+ 
+- Rust 1.70+
+- npm or yarn
+
+### Installation
+
+1. Clone the repository:
+```bash
+git clone <your-repo-url>
+cd gunpla-platform
 ```
 
-## What's inside?
-
-This Turborepo includes the following packages/apps:
-
-### Apps and Packages
-
-- `docs`: a [Next.js](https://nextjs.org/) app
-- `web`: another [Next.js](https://nextjs.org/) app
-- `@repo/ui`: a stub React component library shared by both `web` and `docs` applications
-- `@repo/eslint-config`: `eslint` configurations (includes `eslint-config-next` and `eslint-config-prettier`)
-- `@repo/typescript-config`: `tsconfig.json`s used throughout the monorepo
-
-Each package/app is 100% [TypeScript](https://www.typescriptlang.org/).
-
-### Utilities
-
-This Turborepo has some additional tools already setup for you:
-
-- [TypeScript](https://www.typescriptlang.org/) for static type checking
-- [ESLint](https://eslint.org/) for code linting
-- [Prettier](https://prettier.io) for code formatting
-
-### Build
-
-To build all apps and packages, run the following command:
-
-```
-cd my-turborepo
-pnpm build
+2. Install dependencies:
+```bash
+npm install
 ```
 
-### Develop
-
-To develop all apps and packages, run the following command:
-
-```
-cd my-turborepo
-pnpm dev
+3. Install Rust dependencies:
+```bash
+cd apps/api && cargo build
+cd ../scraper && cargo build
+cd ../..
 ```
 
-### Remote Caching
+### Running the Application
 
-> [!TIP]
-> Vercel Remote Cache is free for all plans. Get started today at [vercel.com](https://vercel.com/signup?/signup?utm_source=remote-cache-sdk&utm_campaign=free_remote_cache).
-
-Turborepo can use a technique known as [Remote Caching](https://turborepo.com/docs/core-concepts/remote-caching) to share cache artifacts across machines, enabling you to share build caches with your team and CI/CD pipelines.
-
-By default, Turborepo will cache locally. To enable Remote Caching you will need an account with Vercel. If you don't have an account you can [create one](https://vercel.com/signup?utm_source=turborepo-examples), then enter the following commands:
-
-```
-cd my-turborepo
-npx turbo login
+#### Option 1: Run Everything Together
+```bash
+npm run start:all
 ```
 
-This will authenticate the Turborepo CLI with your [Vercel account](https://vercel.com/docs/concepts/personal-accounts/overview).
+This will start both the API server (port 8080) and web frontend (port 3000) concurrently.
 
-Next, you can link your Turborepo to your Remote Cache by running the following command from the root of your Turborepo:
+#### Option 2: Run Components Separately
+
+1. **Start the API server**:
+```bash
+npm run dev:api
+# or directly: cd apps/api && cargo run
+```
+
+2. **Start the web frontend**:
+```bash
+npm run dev:web
+# or directly: cd apps/web && npm run dev
+```
+
+3. **Run the scraper** (optional):
+```bash
+npm run run:scraper
+# or directly: cd apps/scraper && cargo run
+```
+
+### Access the Application
+
+- **Web Interface**: http://localhost:3000
+- **API Endpoints**: http://localhost:8080
+  - `GET /api/v1/gunpla` - List all models
+  - `GET /api/v1/gunpla/search?q=<query>` - Search models
+
+## 🎯 How to Use
+
+### Searching for Gundam Kits
+
+1. **Open the web interface** at http://localhost:3000
+2. **Use the search bar** at the top to enter a Gundam kit name:
+   - Try "Barbatos" for Iron-Blooded Orphans kits
+   - Try "RX-78" for the original Gundam
+   - Try "Strike Freedom" for SEED Destiny kits
+   - Try "Wing Zero" for Gundam Wing kits
+3. **Click on search results** to view details
+4. **Click "📄 Manual"** to view PDF build instructions
+
+### Viewing Build Instructions
+
+When you find a kit with an available manual:
+1. Click the "📄 Manual" button on the model card
+2. The PDF will open in a modal window
+3. Use browser controls to zoom, navigate pages
+4. Click "✕ Close" to return to the main interface
+
+## 🛠️ Development
+
+### Project Structure
 
 ```
-npx turbo link
+gunpla-platform/
+├── apps/
+│   ├── web/          # Next.js frontend
+│   ├── api/          # Rust API server  
+│   ├── scraper/      # Data scraper
+│   └── docs/         # Documentation
+├── packages/
+│   ├── ui/           # Shared React components
+│   ├── eslint-config/
+│   └── typescript-config/
+└── package.json      # Root package.json
 ```
 
-## Useful Links
+### Available Scripts
 
-Learn more about the power of Turborepo:
+- `npm run dev` - Start all development servers
+- `npm run dev:web` - Start only the web frontend
+- `npm run dev:api` - Start only the API server
+- `npm run run:scraper` - Run the scraper once
+- `npm run build` - Build all applications
+- `npm run lint` - Lint all code
 
-- [Tasks](https://turborepo.com/docs/crafting-your-repository/running-tasks)
-- [Caching](https://turborepo.com/docs/crafting-your-repository/caching)
-- [Remote Caching](https://turborepo.com/docs/core-concepts/remote-caching)
-- [Filtering](https://turborepo.com/docs/crafting-your-repository/running-tasks#using-filters)
-- [Configuration Options](https://turborepo.com/docs/reference/configuration)
-- [CLI Usage](https://turborepo.com/docs/reference/command-line-reference)
+### API Endpoints
+
+The Rust API provides the following endpoints:
+
+#### `GET /api/v1/gunpla`
+Returns all available Gunpla models.
+
+**Response:**
+```json
+[
+  {
+    "id": "uuid",
+    "name": "RX-78-2 Gundam (Real Grade)",
+    "series": "Mobile Suit Gundam",
+    "scale": "1/144",
+    "price": 2200,
+    "images": ["https://..."],
+    "source_url": "https://...",
+    "scraped_at": "2024-01-01T00:00:00Z",
+    "description": "The original Gundam...",
+    "manual_url": "https://...pdf"
+  }
+]
+```
+
+#### `GET /api/v1/gunpla/search?q={query}`
+Search for Gunpla models by name, series, or scale.
+
+**Parameters:**
+- `q` (required): Search query string
+
+**Response:** Same format as `/api/v1/gunpla` but filtered results.
+
+### Scraper Functionality
+
+The scraper searches multiple sources for Gunpla data:
+
+- **HobbyLink Japan**: Product information and images
+- **Dalong.net**: Comprehensive reviews and manual scans
+- **1999.co.jp**: Japanese retailer data
+
+The scraper can find and associate PDF manuals with model kits automatically.
+
+## 📝 Example Searches
+
+Try these searches to see the system in action:
+
+- **"Barbatos"** - Find Iron-Blooded Orphans kits
+- **"RX-78-2"** or **"Granddaddy"** - Original Gundam
+- **"Strike Freedom"** - SEED Destiny ultimate machine
+- **"Wing Zero"** - Gundam Wing's iconic suit
+- **"Nu Gundam"** - Char's Counterattack finale
+
+## 🤝 Contributing
+
+1. Fork the repository
+2. Create a feature branch: `git checkout -b feature/amazing-feature`
+3. Commit your changes: `git commit -m 'Add amazing feature'`
+4. Push to the branch: `git push origin feature/amazing-feature`
+5. Open a Pull Request
+
+## 📄 License
+
+This project is licensed under the MIT License - see the LICENSE file for details.
+
+## 🙏 Acknowledgments
+
+- **Dalong.net** - Comprehensive Gunpla reviews and manual archives
+- **HobbyLink Japan** - Gunpla product database
+- **Bandai Hobby** - Official Gunpla manufacturer
+- **Gunpla community** - For inspiration and feedback
+
+---
+
+**Happy Building!** 🛠️🤖

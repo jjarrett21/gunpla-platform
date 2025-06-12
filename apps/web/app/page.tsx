@@ -12,17 +12,27 @@ interface GunplaModel {
   source_url: string;
   scraped_at: string;
   description?: string;
+  manual_url?: string; // PDF manual URL
 }
 
 export default function Home() {
   const [models, setModels] = useState<GunplaModel[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchResults, setSearchResults] = useState<GunplaModel[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [selectedModel, setSelectedModel] = useState<GunplaModel | null>(null);
+  const [showPDF, setShowPDF] = useState(false);
 
   useEffect(() => {
     const fetchModels = async () => {
       try {
-        const response = await fetch("http://localhost:8080/api/v1/gunpla");
+        const apiUrl =
+          process.env.NEXT_PUBLIC_API_URL ||
+          process.env.API_URL ||
+          "http://localhost:8080";
+        const response = await fetch(`${apiUrl}/api/v1/gunpla`);
         if (response.ok) {
           const data = await response.json();
           setModels(data);
@@ -38,6 +48,44 @@ export default function Home() {
 
     fetchModels();
   }, []);
+
+  const handleSearch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!searchQuery.trim()) return;
+
+    setSearching(true);
+    try {
+      const apiUrl =
+        process.env.NEXT_PUBLIC_API_URL ||
+        process.env.API_URL ||
+        "http://localhost:8080";
+      const response = await fetch(
+        `${apiUrl}/api/v1/gunpla/search?q=${encodeURIComponent(searchQuery)}`
+      );
+      if (response.ok) {
+        const data = await response.json();
+        setSearchResults(data);
+      } else {
+        throw new Error("Search failed");
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Search failed");
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const handleModelSelect = (model: GunplaModel) => {
+    setSelectedModel(model);
+    if (model.manual_url) {
+      setShowPDF(true);
+    }
+  };
+
+  const closePDF = () => {
+    setShowPDF(false);
+    setSelectedModel(null);
+  };
 
   if (loading) {
     return (
@@ -71,6 +119,85 @@ export default function Home() {
           </div>
         </div>
       </header>
+
+      {/* Search Section */}
+      <div className="bg-white border-b">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+          <form onSubmit={handleSearch} className="max-w-2xl mx-auto">
+            <div className="relative">
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search for a Gundam kit (e.g., 'RX-78-2 Gundam', 'Barbatos')"
+                className="w-full px-4 py-3 pr-12 text-lg border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+              />
+              <button
+                type="submit"
+                disabled={searching || !searchQuery.trim()}
+                className="absolute right-2 top-1/2 transform -translate-y-1/2 bg-blue-600 hover:bg-blue-700 disabled:bg-gray-400 text-white px-4 py-2 rounded-md text-sm font-medium"
+              >
+                {searching ? "🔍" : "Search"}
+              </button>
+            </div>
+          </form>
+
+          {searchResults.length > 0 && (
+            <div className="mt-6">
+              <h3 className="text-lg font-semibold text-gray-900 mb-4">
+                Search Results ({searchResults.length})
+              </h3>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {searchResults.map((model) => (
+                  <div
+                    key={model.id}
+                    onClick={() => handleModelSelect(model)}
+                    className="bg-gray-50 border border-gray-200 rounded-lg p-4 cursor-pointer hover:bg-gray-100 transition-colors"
+                  >
+                    <h4 className="font-semibold text-gray-900">
+                      {model.name}
+                    </h4>
+                    <p className="text-sm text-gray-600">
+                      {model.series} - {model.scale}
+                    </p>
+                    {model.manual_url && (
+                      <span className="inline-block mt-2 bg-green-100 text-green-800 text-xs px-2 py-1 rounded">
+                        📄 Manual Available
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* PDF Modal */}
+      {showPDF && selectedModel && selectedModel.manual_url && (
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-lg w-full max-w-6xl h-full max-h-[90vh] flex flex-col">
+            <div className="flex justify-between items-center p-4 border-b">
+              <h2 className="text-xl font-semibold text-gray-900">
+                {selectedModel.name} - Build Instructions
+              </h2>
+              <button
+                onClick={closePDF}
+                className="bg-gray-200 hover:bg-gray-300 text-gray-700 px-4 py-2 rounded-md"
+              >
+                ✕ Close
+              </button>
+            </div>
+            <div className="flex-1 p-4">
+              <iframe
+                src={selectedModel.manual_url}
+                className="w-full h-full border-0 rounded"
+                title={`${selectedModel.name} Manual`}
+              />
+            </div>
+          </div>
+        </div>
+      )}
 
       <main className="max-w-7xl mx-auto py-6 sm:px-6 lg:px-8">
         <div className="px-4 py-6 sm:px-0">
@@ -169,14 +296,24 @@ export default function Home() {
                         )}
                       </div>
                       <div className="mt-4 flex justify-between items-center">
-                        <a
-                          href={model.source_url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-blue-600 hover:text-blue-800 text-sm font-medium"
-                        >
-                          View Source
-                        </a>
+                        <div className="flex space-x-2">
+                          <a
+                            href={model.source_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-blue-600 hover:text-blue-800 text-sm font-medium"
+                          >
+                            View Source
+                          </a>
+                          {model.manual_url && (
+                            <button
+                              onClick={() => handleModelSelect(model)}
+                              className="text-green-600 hover:text-green-800 text-sm font-medium"
+                            >
+                              📄 Manual
+                            </button>
+                          )}
+                        </div>
                         <span className="text-xs text-gray-400">
                           {new Date(model.scraped_at).toLocaleDateString()}
                         </span>
