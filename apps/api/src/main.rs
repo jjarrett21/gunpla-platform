@@ -2,12 +2,11 @@ use axum::{
     extract::{Query, State},
     http::StatusCode,
     response::Json,
-    routing::{get, post},
+    routing::get,
     Router,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::env;
 use std::sync::{Arc, Mutex};
 use tower_http::cors::{CorsLayer, Any};
