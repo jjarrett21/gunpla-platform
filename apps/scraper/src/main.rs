@@ -2,6 +2,7 @@ use clap::{Parser, Subcommand};
 use gunpla_scraper::crawl::{self, CrawlOpts};
 use gunpla_scraper::http;
 use gunpla_scraper::pages::{self, PagesOpts};
+use gunpla_scraper::steps::{self, Detector, StepsOpts};
 use gunpla_db::connect;
 use std::time::Duration;
 
@@ -29,10 +30,12 @@ enum Commands {
         limit: Option<i64>,
     },
     Steps {
-        #[arg(long)]
+        #[arg(long, conflicts_with = "limit")]
         kit: Option<i64>,
-        #[arg(long)]
+        #[arg(long, conflicts_with = "kit")]
         limit: Option<i64>,
+        #[arg(long, value_enum, default_value_t = Detector::Cv)]
+        detector: Detector,
     },
     Names {
         #[arg(long, default_value = "100")]
@@ -81,8 +84,24 @@ async fn main() -> anyhow::Result<()> {
             )
             .await?;
         }
-        Commands::Steps { .. } => {
-            anyhow::bail!("steps command not implemented yet");
+        Commands::Steps {
+            kit,
+            limit,
+            detector,
+        } => {
+            if kit.is_none() && limit.is_none() {
+                anyhow::bail!("steps requires --kit ID or --limit N");
+            }
+            steps::run(
+                &pool,
+                StepsOpts {
+                    kit_id: kit,
+                    limit,
+                    detector,
+                },
+                &repo_root,
+            )
+            .await?;
         }
         Commands::Names { .. } => {
             anyhow::bail!("names command not implemented yet");
