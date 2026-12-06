@@ -31,6 +31,30 @@ impl FakeSource {
     }
 }
 
+struct PagedSource {
+    page_html: String,
+    empty_after_page: u32,
+    index_fetches: Arc<AtomicU32>,
+    detail_html: String,
+    detail_fetches: Arc<AtomicU32>,
+}
+
+impl PageSource for PagedSource {
+    async fn index(&self, page: u32) -> anyhow::Result<String> {
+        self.index_fetches.fetch_add(1, Ordering::SeqCst);
+        if page > self.empty_after_page {
+            Ok(String::new())
+        } else {
+            Ok(self.page_html.clone())
+        }
+    }
+
+    async fn detail(&self, _id: i64) -> anyhow::Result<String> {
+        self.detail_fetches.fetch_add(1, Ordering::SeqCst);
+        Ok(self.detail_html.clone())
+    }
+}
+
 impl PageSource for FakeSource {
     async fn index(&self, _page: u32) -> anyhow::Result<String> {
         self.index_fetches.fetch_add(1, Ordering::SeqCst);
@@ -95,11 +119,90 @@ async fn resume_skips_existing(pool: PgPool) -> sqlx::Result<()> {
 
     src.detail_fetches.store(0, Ordering::SeqCst);
     run(&src, &pool, opts).await.unwrap();
-    assert_eq!(src.detail_fetches.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        src.detail_fetches.load(Ordering::SeqCst),
+        3,
+        "limit counts new kits only; resumes past existing rows"
+    );
 
+    let count: (i64,) = sqlx::query_as("SELECT COUNT(*)::bigint FROM kits")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(count.0, 6);
     assert!(kit_exists(&pool, 5751).await.unwrap());
     Ok(())
 }
+#[sqlx::test(migrations = "../../crates/gunpla-db/migrations")]
+async fn stops_on_empty_index_page(pool: PgPool) -> sqlx::Result<()> {
+    let src = PagedSource {
+        page_html: fixture("index_page1.html"),
+        empty_after_page: 1,
+        index_fetches: Arc::new(AtomicU32::new(0)),
+        detail_html: fixture("detail_5545_mg_zaku.html"),
+        detail_fetches: Arc::new(AtomicU32::new(0)),
+    };
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        run(
+            &src,
+            &pool,
+            CrawlOpts {
+                limit: None,
+                refresh: false,
+                start_page: 1,
+            },
+        ),
+    )
+    .await
+    .expect("crawl should finish")
+    .unwrap();
+    assert_eq!(src.index_fetches.load(Ordering::SeqCst), 2);
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../crates/gunpla-db/migrations")]
+async fn limit_counts_new_upserts_only(pool: PgPool) -> sqlx::Result<()> {
+    let items = gunpla_scraper::parse::parse_index(&fixture("index_page1.html"));
+    for item in items.iter().take(5) {
+        let kit = gunpla_db::Kit {
+            id: item.id,
+            name: item.name.clone(),
+            name_en: item.name_en.clone(),
+            product_code: format!("seed-{}", item.id),
+            brand: "HG".to_string(),
+            series: "機動戦士ガンダム".to_string(),
+            grade: Some("HG".to_string()),
+            is_gunpla: true,
+            release_date: None,
+            image_url: item.image_url.clone(),
+            pdf_url: None,
+            page_count: None,
+            crawled_at: chrono::Utc::now(),
+        };
+        gunpla_db::upsert_kit(&pool, &kit).await.unwrap();
+    }
+
+    let src = FakeSource::new();
+    run(
+        &src,
+        &pool,
+        CrawlOpts {
+            limit: Some(3),
+            refresh: false,
+            start_page: 1,
+        },
+    )
+    .await
+    .unwrap();
+
+    let count: (i64,) = sqlx::query_as("SELECT COUNT(*)::bigint FROM kits")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(count.0, 8);
+    assert_eq!(src.detail_fetches.load(Ordering::SeqCst), 3);
+    Ok(())
+}
+
 #[sqlx::test(migrations = "../../crates/gunpla-db/migrations")]
 async fn bad_detail_page_is_skipped_not_fatal(pool: PgPool) -> sqlx::Result<()> {
     let mut src = FakeSource::new();

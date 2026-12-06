@@ -8,7 +8,8 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint --max-warnings 0",
-    "check-types": "tsc --noEmit"
+    "check-types": "tsc --noEmit",
+    "test": "vitest run"
   },
   "dependencies": {
     "@repo/ui": "*",
@@ -28,6 +29,7 @@
     "eslint": "^9.28.0",
     "postcss": "^8.4.31",
     "tailwindcss": "^4.1.10",
-    "typescript": "5.8.2"
+    "typescript": "5.8.2",
+    "vitest": "^3.2.4"
   }
 }

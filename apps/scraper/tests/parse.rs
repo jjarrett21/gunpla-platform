@@ -97,3 +97,27 @@ fn detail_without_product_code_is_kept() {
     let html = include_str!("fixtures/detail_5545_mg_zaku.html").replace("品番", "XX");
     assert_eq!(gunpla_scraper::parse::parse_detail(5545, &html).unwrap().product_code, "");
 }
+
+#[test]
+fn parse_grade_brand_mappings_and_nfkc() {
+    assert_eq!(parse_grade("HGUC", "anything"), Some("HG".to_string()));
+    assert_eq!(
+        parse_grade("ENTRY GRADE", "Foo"),
+        Some("EG".to_string())
+    );
+    assert_eq!(
+        parse_grade("FULL MECHANICS", "Foo"),
+        Some("FM".to_string())
+    );
+    assert_eq!(
+        parse_grade("SDガンダム クロスシルエット", "Foo"),
+        Some("SD".to_string())
+    );
+    assert_eq!(parse_grade("SDBD", "Foo"), Some("SD".to_string()));
+    assert_eq!(parse_grade("SDEX", "Foo"), Some("SD".to_string()));
+    assert_eq!(parse_grade("SDCS", "Foo"), Some("SD".to_string()));
+    assert_eq!(
+        parse_grade("HG", "ＨＧ 1/144 ガンダム"),
+        Some("HG".to_string())
+    );
+}

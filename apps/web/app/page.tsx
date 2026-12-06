@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
+import { hasMoreItems, shouldApplyFetchResult } from "../lib/kitsUi";
 
 interface Kit {
   id: number;
@@ -76,7 +77,6 @@ function KitCard({ kit, index }: { kit: Kit; index: number }) {
           {kit.grade ?? "KIT"}
         </span>
         {kit.image_url && (
-          // Bandai's image URLs often serve an HTML 404; hide the broken image and show the grade tile
           <img
             src={kit.image_url}
             alt={title}
@@ -138,21 +138,35 @@ function KitCard({ kit, index }: { kit: Kit; index: number }) {
 export default function Home() {
   const [kits, setKits] = useState<Kit[]>([]);
   const [total, setTotal] = useState(0);
+  const [collectionPage, setCollectionPage] = useState(1);
   const [loading, setLoading] = useState(true);
-  const [searchLoading, setSearchLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [collectionLoadingMore, setCollectionLoadingMore] = useState(false);
+
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<Kit[]>([]);
   const [searchTotal, setSearchTotal] = useState(0);
+  const [searchPage, setSearchPage] = useState(1);
   const [activeSearch, setActiveSearch] = useState("");
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [searchLoadingMore, setSearchLoadingMore] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [searchPerformed, setSearchPerformed] = useState(false);
 
-  const fetchKits = async (q?: string) => {
-    const params = new URLSearchParams();
-    if (q?.trim()) {
-      params.set("q", q.trim());
+  const [error, setError] = useState<string | null>(null);
+
+  const collectionRequestId = useRef(0);
+  const searchRequestId = useRef(0);
+
+  const fetchKitsPage = async (params: {
+    q?: string;
+    page: number;
+  }): Promise<KitsListResponse> => {
+    const searchParams = new URLSearchParams();
+    if (params.q?.trim()) {
+      searchParams.set("q", params.q.trim());
     }
-    const qs = params.toString();
-    const url = `${apiBase()}/api/v1/kits${qs ? `?${qs}` : ""}`;
+    searchParams.set("page", String(params.page));
+    const url = `${apiBase()}/api/v1/kits?${searchParams.toString()}`;
     const response = await fetch(url);
     if (!response.ok) {
       throw new Error("Failed to fetch kits");
@@ -161,36 +175,120 @@ export default function Home() {
   };
 
   useEffect(() => {
+    const requestId = ++collectionRequestId.current;
     const load = async () => {
       try {
-        const data = await fetchKits();
+        const data = await fetchKitsPage({ page: 1 });
+        if (!shouldApplyFetchResult(requestId, collectionRequestId.current)) {
+          return;
+        }
         setKits(data.items);
         setTotal(data.total);
+        setCollectionPage(data.page);
       } catch (err) {
+        if (!shouldApplyFetchResult(requestId, collectionRequestId.current)) {
+          return;
+        }
         setError(err instanceof Error ? err.message : "Unknown error");
       } finally {
-        setLoading(false);
+        if (shouldApplyFetchResult(requestId, collectionRequestId.current)) {
+          setLoading(false);
+        }
       }
     };
 
     load();
   }, []);
 
-  const searchGunpla = async () => {
-    if (!searchQuery.trim()) return;
-
-    setSearchLoading(true);
+  const loadMoreCollection = async () => {
+    setCollectionLoadingMore(true);
+    const requestId = ++collectionRequestId.current;
     try {
-      const data = await fetchKits(searchQuery);
-      setSearchResults(data.items);
-      setSearchTotal(data.total);
-      setActiveSearch(searchQuery.trim());
+      const nextPage = collectionPage + 1;
+      const data = await fetchKitsPage({ page: nextPage });
+      if (!shouldApplyFetchResult(requestId, collectionRequestId.current)) {
+        return;
+      }
+      setKits((prev) => [...prev, ...data.items]);
+      setTotal(data.total);
+      setCollectionPage(data.page);
     } catch (err) {
-      console.error("Search error:", err);
+      if (!shouldApplyFetchResult(requestId, collectionRequestId.current)) {
+        return;
+      }
+      setError(err instanceof Error ? err.message : "Unknown error");
     } finally {
-      setSearchLoading(false);
+      if (shouldApplyFetchResult(requestId, collectionRequestId.current)) {
+        setCollectionLoadingMore(false);
+      }
     }
   };
+
+  const searchGunpla = async () => {
+    const query = searchQuery.trim();
+    if (!query || searchLoading) return;
+
+    const requestId = ++searchRequestId.current;
+    setSearchLoading(true);
+    setSearchError(null);
+    setSearchPerformed(true);
+    setSearchPage(1);
+
+    try {
+      const data = await fetchKitsPage({ q: query, page: 1 });
+      if (!shouldApplyFetchResult(requestId, searchRequestId.current)) {
+        return;
+      }
+      setSearchResults(data.items);
+      setSearchTotal(data.total);
+      setActiveSearch(query);
+      setSearchPage(data.page);
+    } catch (err) {
+      if (!shouldApplyFetchResult(requestId, searchRequestId.current)) {
+        return;
+      }
+      setSearchResults([]);
+      setSearchTotal(0);
+      setActiveSearch(query);
+      setSearchError(
+        err instanceof Error ? err.message : "Search failed",
+      );
+    } finally {
+      if (shouldApplyFetchResult(requestId, searchRequestId.current)) {
+        setSearchLoading(false);
+      }
+    }
+  };
+
+  const loadMoreSearch = async () => {
+    if (!activeSearch) return;
+    setSearchLoadingMore(true);
+    const requestId = ++searchRequestId.current;
+    try {
+      const nextPage = searchPage + 1;
+      const data = await fetchKitsPage({ q: activeSearch, page: nextPage });
+      if (!shouldApplyFetchResult(requestId, searchRequestId.current)) {
+        return;
+      }
+      setSearchResults((prev) => [...prev, ...data.items]);
+      setSearchTotal(data.total);
+      setSearchPage(data.page);
+    } catch (err) {
+      if (!shouldApplyFetchResult(requestId, searchRequestId.current)) {
+        return;
+      }
+      setSearchError(
+        err instanceof Error ? err.message : "Search failed",
+      );
+    } finally {
+      if (shouldApplyFetchResult(requestId, searchRequestId.current)) {
+        setSearchLoadingMore(false);
+      }
+    }
+  };
+
+  const showSearchPanel =
+    searchPerformed && (searchLoading || searchError || activeSearch !== "");
 
   if (loading) {
     return (
@@ -252,12 +350,17 @@ export default function Home() {
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  onKeyPress={(e) => e.key === "Enter" && searchGunpla()}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      void searchGunpla();
+                    }
+                  }}
                   placeholder="Search by model name, series, or grade..."
                   className="flex-1 px-6 py-4 text-lg border border-gray-300 rounded-xl focus:ring-4 focus:ring-blue-100 focus:border-blue-500 transition-all"
                 />
                 <button
-                  onClick={searchGunpla}
+                  onClick={() => void searchGunpla()}
                   disabled={searchLoading}
                   className="px-8 py-4 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white font-semibold rounded-xl transition-all transform hover:scale-105 focus:ring-4 focus:ring-blue-200"
                 >
@@ -269,7 +372,7 @@ export default function Home() {
         </div>
       </div>
 
-      {searchResults.length > 0 && (
+      {showSearchPanel && (
         <div className="container mx-auto px-4 sm:px-6 lg:px-8 py-8">
           <div className="flex items-center justify-between mb-6">
             <h3 className="text-2xl font-bold text-gray-900">
@@ -284,11 +387,48 @@ export default function Home() {
               </span>
             </h3>
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6 mb-8">
-            {searchResults.map((kit, index) => (
-              <KitCard key={kit.id} kit={kit} index={index} />
-            ))}
-          </div>
+
+          {searchError && (
+            <div className="bg-red-50 border border-red-200 rounded-2xl p-6 mb-8">
+              <h4 className="text-lg font-medium text-red-800">
+                Search failed
+              </h4>
+              <p className="mt-2 text-red-700">{searchError}</p>
+            </div>
+          )}
+
+          {searchLoading && <LoadingSkeleton />}
+
+          {!searchLoading &&
+            !searchError &&
+            activeSearch &&
+            searchResults.length === 0 && (
+              <div className="text-center py-12 text-gray-600">
+                No kits match &quot;{activeSearch}&quot;
+              </div>
+            )}
+
+          {!searchLoading && searchResults.length > 0 && (
+            <>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6 mb-8">
+                {searchResults.map((kit, index) => (
+                  <KitCard key={kit.id} kit={kit} index={index} />
+                ))}
+              </div>
+              {hasMoreItems(searchResults.length, searchTotal) && (
+                <div className="text-center">
+                  <button
+                    type="button"
+                    onClick={() => void loadMoreSearch()}
+                    disabled={searchLoadingMore}
+                    className="px-6 py-3 bg-white border border-gray-300 rounded-xl font-semibold text-gray-800 hover:bg-gray-50 disabled:opacity-60"
+                  >
+                    {searchLoadingMore ? "Loading..." : "Load more"}
+                  </button>
+                </div>
+              )}
+            </>
+          )}
         </div>
       )}
 
@@ -337,6 +477,19 @@ export default function Home() {
                 <KitCard key={kit.id} kit={kit} index={index} />
               ))}
             </div>
+
+            {hasMoreItems(kits.length, total) && (
+              <div className="text-center mt-10">
+                <button
+                  type="button"
+                  onClick={() => void loadMoreCollection()}
+                  disabled={collectionLoadingMore}
+                  className="px-6 py-3 bg-white border border-gray-300 rounded-xl font-semibold text-gray-800 hover:bg-gray-50 disabled:opacity-60"
+                >
+                  {collectionLoadingMore ? "Loading..." : "Load more"}
+                </button>
+              </div>
+            )}
           </div>
         )}
       </main>

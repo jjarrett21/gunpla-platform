@@ -25,18 +25,26 @@ pub trait PageSource: Send + Sync {
 
 pub async fn run<S: PageSource>(src: &S, pool: &PgPool, opts: CrawlOpts) -> anyhow::Result<()> {
     let mut seen_this_run: HashSet<i64> = HashSet::new();
-    let mut items_processed = 0u64;
+    let mut new_kits_upserted = 0u64;
     let mut page = opts.start_page;
 
     loop {
-        if opts.limit.is_some_and(|limit| items_processed >= limit) {
+        if opts
+            .limit
+            .is_some_and(|limit| new_kits_upserted >= limit)
+        {
             break;
         }
 
         let html = src.index(page).await.context("fetch index page")?;
         let items = parse_index(&html);
 
-        if !items.is_empty() && items.iter().all(|i| seen_this_run.contains(&i.id)) {
+        if items.is_empty() {
+            eprintln!("index page {page} returned zero items; stopping crawl");
+            break;
+        }
+
+        if items.iter().all(|i| seen_this_run.contains(&i.id)) {
             break;
         }
 
@@ -44,11 +52,13 @@ pub async fn run<S: PageSource>(src: &S, pool: &PgPool, opts: CrawlOpts) -> anyh
         for item in items {
             seen_this_run.insert(item.id);
 
-            if opts.limit.is_some_and(|limit| items_processed >= limit) {
+            if opts
+                .limit
+                .is_some_and(|limit| new_kits_upserted >= limit)
+            {
                 limit_reached = true;
                 break;
             }
-            items_processed += 1;
 
             let exists = kit_exists(pool, item.id).await?;
             if exists && !opts.refresh {
@@ -83,10 +93,17 @@ pub async fn run<S: PageSource>(src: &S, pool: &PgPool, opts: CrawlOpts) -> anyh
             };
 
             upsert_kit(pool, &kit).await?;
+            if !exists {
+                new_kits_upserted += 1;
+            }
             println!("crawled kit {} {} ({})", kit.id, kit.name, kit.brand);
         }
 
-        if limit_reached || opts.limit.is_some_and(|limit| items_processed >= limit) {
+        if limit_reached
+            || opts
+                .limit
+                .is_some_and(|limit| new_kits_upserted >= limit)
+        {
             break;
         }
 

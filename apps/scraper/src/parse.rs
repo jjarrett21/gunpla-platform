@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use scraper::{Html, Selector};
+use unicode_normalization::UnicodeNormalization;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexItem {
@@ -175,14 +176,46 @@ pub fn normalize_release(s: &str) -> Option<String> {
     chrono::NaiveDate::from_ymd_opt(y, m, d).map(|dt| dt.format("%Y-%m-%d").to_string())
 }
 
-pub fn parse_grade(brand: &str, name: &str) -> Option<String> {
+fn nfkc(s: &str) -> String {
+    s.chars().nfkc().collect()
+}
+
+fn grade_from_brand(brand: &str) -> Option<String> {
+    let brand = nfkc(brand);
+    let upper = brand.to_ascii_uppercase();
+    if upper == "HGUC" {
+        return Some("HG".to_string());
+    }
+    if upper == "ENTRY GRADE" {
+        return Some("EG".to_string());
+    }
+    if upper == "FULL MECHANICS" {
+        return Some("FM".to_string());
+    }
+    if brand == "SDガンダム クロスシルエット"
+        || upper == "SDBD"
+        || upper == "SDEX"
+        || upper == "SDCS"
+    {
+        return Some("SD".to_string());
+    }
     for grade in GRADES {
         if brand == *grade {
             return Some((*grade).to_string());
         }
     }
+    None
+}
+
+pub fn parse_grade(brand: &str, name: &str) -> Option<String> {
+    let brand = nfkc(brand);
+    let name = nfkc(name);
+
+    if let Some(g) = grade_from_brand(&brand) {
+        return Some(g);
+    }
     for grade in GRADES {
-        if name_starts_with_grade(name, grade) {
+        if name_starts_with_grade(&name, grade) {
             return Some((*grade).to_string());
         }
     }

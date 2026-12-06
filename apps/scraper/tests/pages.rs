@@ -1,6 +1,8 @@
 use chrono::Utc;
 use gunpla_db::{get_kit, upsert_kit, Kit};
-use gunpla_scraper::pages::{render_pdf, run, PagesOpts, repo_root};
+use gunpla_scraper::pages::{
+    pdftoppm_page_number, render_pdf, run, validate_page_sequence, PagesOpts, repo_root,
+};
 use gunpla_scraper::http::Fetcher;
 use sqlx::PgPool;
 use std::path::PathBuf;
@@ -9,6 +11,31 @@ use std::time::Duration;
 fn two_pages_pdf() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/two_pages.pdf")
+}
+
+#[test]
+fn pdftoppm_page_number_parses_suffix() {
+    assert_eq!(pdftoppm_page_number("p-1.png"), Some(1));
+    assert_eq!(pdftoppm_page_number("p-02.png"), Some(2));
+    assert_eq!(pdftoppm_page_number("1.png"), None);
+}
+
+#[test]
+fn validate_page_sequence_requires_contiguous_from_one() {
+    validate_page_sequence(&[1, 2, 3]).unwrap();
+    assert!(validate_page_sequence(&[1, 3]).is_err());
+}
+
+#[test]
+fn render_pdf_clears_stale_pdftoppm_files() {
+    let pdf = two_pages_pdf();
+    let temp = tempfile::tempdir().expect("tempdir");
+  // Simulate an interrupted earlier render leaving a high-numbered page PNG.
+    std::fs::write(temp.path().join("p-099.png"), b"stale").unwrap();
+    let rendered = render_pdf(&pdf, temp.path()).expect("render");
+    assert_eq!(rendered.len(), 2);
+    assert_eq!(rendered[0].0, 1);
+    assert_eq!(rendered[1].0, 2);
 }
 
 #[test]

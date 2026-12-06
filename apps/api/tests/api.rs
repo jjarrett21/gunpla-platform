@@ -129,6 +129,37 @@ async fn kit_steps_empty(pool: PgPool) -> sqlx::Result<()> {
 }
 
 #[sqlx::test(migrations = "../../crates/gunpla-db/migrations")]
+async fn list_kits_rejects_bad_query_params(pool: PgPool) -> sqlx::Result<()> {
+    seed(&pool).await;
+    let router = app(pool);
+
+    let long_q = "a".repeat(201);
+    let response = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/kits?q={long_q}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    let response = router
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/kits?q=foo%00bar")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../crates/gunpla-db/migrations")]
 async fn dev_files_disabled(pool: PgPool) -> sqlx::Result<()> {
     seed(&pool).await;
     std::env::remove_var("GUNPLA_DEV_FILES");

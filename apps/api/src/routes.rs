@@ -45,14 +45,33 @@ struct ErrorBody {
 }
 
 const PER_PAGE: i64 = 24;
+const MAX_QUERY_PARAM_LEN: usize = 200;
+
+fn validate_optional_query_param(value: &str) -> Result<(), StatusCode> {
+    if value.contains('\0') || value.chars().count() > MAX_QUERY_PARAM_LEN {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    Ok(())
+}
+
+fn dev_files_enabled() -> bool {
+    env::var("GUNPLA_DEV_FILES")
+        .map(|v| v == "1")
+        .unwrap_or(false)
+}
 
 pub fn router() -> Router<AppState> {
-    Router::new()
+    let mut router = Router::new()
         .route("/health", get(health_check))
         .route("/api/v1/kits", get(list_kits_handler))
         .route("/api/v1/kits/:id", get(get_kit_handler))
-        .route("/api/v1/kits/:id/steps", get(list_kit_steps_handler))
-        .route("/files/pages/:kit_id/:page_file", get(serve_page_file))
+        .route("/api/v1/kits/:id/steps", get(list_kit_steps_handler));
+
+    if dev_files_enabled() {
+        router = router.route("/files/pages/:kit_id/:page_file", get(serve_page_file));
+    }
+
+    router
 }
 
 async fn health_check() -> Json<HealthResponse> {
@@ -67,6 +86,13 @@ async fn list_kits_handler(
     State(state): State<AppState>,
     Query(params): Query<KitsListQuery>,
 ) -> Result<Json<KitsListResponse>, StatusCode> {
+    if let Some(ref q) = params.q {
+        validate_optional_query_param(q)?;
+    }
+    if let Some(ref grade) = params.grade {
+        validate_optional_query_param(grade)?;
+    }
+
     let page = params.page.unwrap_or(1).max(1);
     let query = KitQuery {
         q: params.q.filter(|s| !s.is_empty()),
@@ -125,12 +151,6 @@ async fn list_kit_steps_handler(
     Ok(Json(steps))
 }
 
-fn dev_files_enabled() -> bool {
-    env::var("GUNPLA_DEV_FILES")
-        .map(|v| v == "1")
-        .unwrap_or(false)
-}
-
 fn parse_page_png(page_file: &str) -> Option<i64> {
     let page_file = page_file.strip_suffix(".png")?;
     if page_file.is_empty() || !page_file.bytes().all(|b| b.is_ascii_digit()) {
@@ -147,10 +167,6 @@ fn data_pages_root() -> PathBuf {
 async fn serve_page_file(
     Path((kit_id, page_file)): Path<(String, String)>,
 ) -> Response {
-    if !dev_files_enabled() {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-
     if !kit_id.bytes().all(|b| b.is_ascii_digit()) {
         return StatusCode::BAD_REQUEST.into_response();
     }
