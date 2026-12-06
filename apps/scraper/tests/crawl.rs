@@ -100,3 +100,12 @@ async fn resume_skips_existing(pool: PgPool) -> sqlx::Result<()> {
     assert!(kit_exists(&pool, 5751).await.unwrap());
     Ok(())
 }
+#[sqlx::test(migrations = "../../crates/gunpla-db/migrations")]
+async fn bad_detail_page_is_skipped_not_fatal(pool: PgPool) -> sqlx::Result<()> {
+    let mut src = FakeSource::new();
+    src.detail_html = "<html><body>maintenance</body></html>".into();
+    run(&src, &pool, CrawlOpts { limit: Some(3), refresh: false, start_page: 1 }).await.unwrap();
+    let count: (i64,) = sqlx::query_as("SELECT COUNT(*)::bigint FROM kits").fetch_one(&pool).await?;
+    assert_eq!(count.0, 0);
+    Ok(())
+}

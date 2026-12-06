@@ -118,7 +118,8 @@ pub fn parse_detail(id: i64, html: &str) -> Result<Detail> {
         }
     }
 
-    let product_code = product_code.context("missing product code")?;
+    // store-exclusive kits (e.g. ガンダムベース限定) have no 品番
+    let product_code = product_code.unwrap_or_default();
     let brand = brand.context("missing brand")?;
     let series = series.context("missing series")?;
     let release_date = release_raw.and_then(|s| normalize_release(&s));

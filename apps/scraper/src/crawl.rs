@@ -55,8 +55,14 @@ pub async fn run<S: PageSource>(src: &S, pool: &PgPool, opts: CrawlOpts) -> anyh
                 continue;
             }
 
-            let detail_html = src.detail(item.id).await.context("fetch detail")?;
-            let detail = parse_detail(item.id, &detail_html)?;
+            // one bad detail page must not abort a multi-hour crawl; it's retried on the next run
+            let detail = match src.detail(item.id).await.and_then(|h| parse_detail(item.id, &h)) {
+                Ok(d) => d,
+                Err(e) => {
+                    eprintln!("skipped kit {}: {e:#}", item.id);
+                    continue;
+                }
+            };
             let grade = parse_grade(&detail.brand, &detail.name);
             let gunpla = is_gunpla(&detail.series);
 

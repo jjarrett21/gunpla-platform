@@ -91,3 +91,9 @@ fn review_regressions() {
     let html = include_str!("fixtures/detail_5545_mg_zaku.html").replace("file=/pdf/5545.pdf", "file=/pdf/5545.pdf.bak");
     assert_eq!(parse_detail(5545, &html).unwrap().pdf_url, None);
 }
+
+#[test]
+fn detail_without_product_code_is_kept() {
+    let html = include_str!("fixtures/detail_5545_mg_zaku.html").replace("品番", "XX");
+    assert_eq!(gunpla_scraper::parse::parse_detail(5545, &html).unwrap().product_code, "");
+}
