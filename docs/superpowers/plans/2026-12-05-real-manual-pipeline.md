@@ -242,7 +242,7 @@ Labels: for each of the 3 manuals, render pages (Task 4's `pdftoppm -r 150`, or 
 
 - [ ] **Step 1: Failing tests** using `tower::ServiceExt::oneshot` on a `#[sqlx::test]` DB seeded with 2 gunpla kits + 1 non-gunpla: list total == 2; `?q=zaku` total 1; `/kits/999` → 404; `/kits/{id}/steps` → `[]`; `/files/pages/1/1.png` without env → 404; `/files/pages/..%2F/1.png` → 404/400.
 - [ ] **Step 2–4:** FAIL → implement → PASS; live: `cargo run -p gunpla-api` then `curl localhost:8080/api/v1/kits?q=zaku` shows real crawled kits.
-- [ ] **Step 5: Commit** `feat(pipeline): kits api over sqlite`
+- [ ] **Step 5: Commit** `feat(pipeline): kits api over postgres`
 
 ---
 
