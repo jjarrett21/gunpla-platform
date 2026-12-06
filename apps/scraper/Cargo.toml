@@ -3,6 +3,15 @@ name = "gunpla-scraper"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+default = []
+cli = []
+
+[[bin]]
+name = "gunpla-scraper"
+path = "src/main.rs"
+required-features = ["cli"]
+
 [dependencies]
 reqwest = { version = "0.11", features = ["json"] }
 scraper = "0.18"
