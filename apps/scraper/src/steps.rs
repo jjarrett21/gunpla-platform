@@ -116,7 +116,8 @@ pub fn run_claude_detector(image_path: &Path) -> anyhow::Result<String> {
          normalized 0-1 to the image). No markdown."
     );
     let output = Command::new("claude")
-        .args(["-p", "--output-format", "json", &prompt])
+        // Read must be allowed or the CLI cannot open the page image; measured 22% panel recall vs ~70% for cv on held-out kit 2678
+        .args(["-p", &prompt, "--output-format", "json", "--allowedTools", "Read"])
         .output()
         .context("run claude detector")?;
     if !output.status.success() {
