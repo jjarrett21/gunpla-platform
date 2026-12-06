@@ -39,3 +39,6 @@ yarn-error.log*
 
 # local pipeline data
 data/
+
+# Rust
+target/
