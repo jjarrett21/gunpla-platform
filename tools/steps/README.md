@@ -1,3 +1,13 @@
-Install Tesseract with `brew install tesseract`.
-Run `uv run tools/steps/detect_steps.py PAGE.png` for normalized panel boxes sorted by numeric ID. Plain IDs retain the printed number. A badge with a printed substep such as `6 ‹10›` uses `major * 100 + substep` (610), so repeated major badges have distinct IDs.
-Run `uv run tools/steps/eval.py tools/steps/labels data/pages` and `uv run --with pytest pytest tools/steps -q`. Labels were drawn by eye on the 150 dpi PDF pages of 5019, 5545, and 4921 (HG Gundam TR-1 Hazel Custom with Flying Unit “Icarus”). They cover numbered assembly panels, including printed substep tabs, and use the badge-bearing portion of foldout continuations. Part, decal, arrow-order, and cross-reference numbers are excluded. Mean IoU is over center-matched IDs, and timings include CLI startup.
+Install Tesseract with `brew install tesseract`. Run `uv run tools/steps/detect_steps.py PAGE.png` for normalized assembly-panel boxes in reading order. Printed numbers are retained when recognized. A printed substep such as `6 ‹10›` uses `major * 100 + substep` (610). For rendered pages named `1.png`, `2.png`, and so on in a manual's directory, generated IDs carry forward across pages and skip any printed ID already used on the same page.
+
+Download manuals sequentially from Bandai into `data/pdfs` with user agent `gunpla-platform-crawler/0.1 (personal project)`. Render with `pdftoppm -r 150 -png` into `data/pages/<kit-id>/` and rename each PNG to its 1-based page number without zero padding.
+
+```sh
+uv run tools/steps/eval.py tools/steps/labels data/pages
+uv run tools/steps/eval.py tools/steps/labels/held-out data/pages
+uv run --with pytest pytest tools/steps -q
+```
+
+The evaluator pairs labels and detections one-to-one by box IoU ≥ 0.5. Label IDs are ignored for scoring. All rendered pages count toward timing, including pages with zero labels. Timing includes CLI startup and reflects the scraper's sequential page calls.
+
+Tuning uses the original labels for 4921, 5019, and 5545 plus visually annotated panels for 67 and 69. The original labels retain their numbered foldout bounds. The held-out labels for PG Exia (1059), RG 00 Qan[T] Full Saber (2678), and ENTRY GRADE RX-78-2 Gundam (977) were recorded from the rendered pages before the detector changed. The new label IDs are annotation indices. Boxes follow the visible action cells, including weapon and display-base attachment. Inset callouts, reference images, part lists, decal and paint guides, warnings, and ads are excluded. Faint or open dividers make some panel boundaries approximate.

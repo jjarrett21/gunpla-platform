@@ -7,6 +7,7 @@ import zlib
 from pathlib import Path
 
 import pytest
+from eval import match_panels
 
 ROOT = Path(__file__).resolve().parents[2]
 DETECT = ROOT / "tools/steps/detect_steps.py"
@@ -32,7 +33,8 @@ def test_sample_page_finds_steps():
     steps = run_detect(image)
     numbers = [step["step_no"] for step in steps]
     assert len(numbers) >= 20
-    assert numbers == sorted(set(numbers))
+    assert len(numbers) == len(set(numbers))
+    assert set(range(50, 91)) <= set(numbers)
     for step in steps:
         assert 0 <= step["x"] < step["x"] + step["w"] <= 1
         assert 0 <= step["y"] < step["y"] + step["h"] <= 1
@@ -70,3 +72,28 @@ def test_badge_styles(kit, page, expected):
     if not image.is_file():
         pytest.skip(f"missing {image}")
     assert expected <= {step["step_no"] for step in run_detect(image)}
+
+
+def test_unnumbered_panels_continue_across_pages():
+    directory = ROOT / "data/pages/67"
+    if not all((directory / f"{n}.png").is_file() for n in (1, 2, 3)):
+        pytest.skip(f"missing rendered pages in {directory}")
+    labels = json.loads((ROOT / "tools/steps/labels/67.json").read_text())
+    assert run_detect(directory / "1.png") == []
+    offset = 0
+    for page in (2, 3):
+        steps = run_detect(directory / f"{page}.png")
+        expected = [label for label in labels if label["page_no"] == page]
+        assert len(match_panels(expected, steps)) >= 5
+        assert [box["step_no"] for box in steps] == list(
+            range(offset + 1, offset + len(steps) + 1)
+        )
+        offset += len(steps)
+
+
+def test_panel_matching_uses_iou_and_credits_duplicates_once():
+    label = {"step_no": 1, "x": 0, "y": 0, "w": 0.5, "h": 0.5}
+    hit = {**label, "step_no": 10}
+    tiny = {**label, "x": 0.1, "y": 0.1, "w": 0.1, "h": 0.1}
+    assert match_panels([label], [tiny]) == {}
+    assert len(match_panels([label], [hit, hit])) == 1
