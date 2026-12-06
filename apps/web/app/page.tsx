@@ -63,22 +63,6 @@ const ManualIcon = () => (
   </svg>
 );
 
-const ExternalLinkIcon = () => (
-  <svg
-    className="w-4 h-4"
-    fill="none"
-    stroke="currentColor"
-    viewBox="0 0 24 24"
-  >
-    <path
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      strokeWidth={2}
-      d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"
-    />
-  </svg>
-);
-
 function KitCard({ kit, index }: { kit: Kit; index: number }) {
   const title = displayTitle(kit);
   return (
@@ -88,11 +72,18 @@ function KitCard({ kit, index }: { kit: Kit; index: number }) {
       style={{ animationDelay: `${index * 50}ms` }}
     >
       <div className="relative h-48 bg-gray-100 overflow-hidden">
+        <span className="absolute inset-0 flex items-center justify-center text-4xl font-black text-gray-300">
+          {kit.grade ?? "KIT"}
+        </span>
         {kit.image_url && (
+          // Bandai's image URLs often serve an HTML 404; hide the broken image and show the grade tile
           <img
             src={kit.image_url}
             alt={title}
-            className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500"
+            onError={(e) => {
+              e.currentTarget.style.display = "none";
+            }}
+            className="relative w-full h-full object-cover group-hover:scale-110 transition-transform duration-500"
           />
         )}
         <div className="absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300" />
@@ -123,15 +114,6 @@ function KitCard({ kit, index }: { kit: Kit; index: number }) {
 
         <div className="flex items-center justify-between pt-4 border-t border-gray-100">
           <div className="flex space-x-3">
-            <a
-              href={kit.image_url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex items-center space-x-1 text-blue-600 hover:text-blue-800 text-sm font-medium transition-colors"
-            >
-              <ExternalLinkIcon />
-              <span>Image</span>
-            </a>
             {kit.pdf_url && (
               <a
                 href={kit.pdf_url}
@@ -248,10 +230,6 @@ export default function Home() {
                 </p>
               </div>
             </div>
-            <div className="hidden sm:flex space-x-3">
-              <button className="btn-secondary text-sm">Add Model</button>
-              <button className="btn-primary text-sm">Run Scraper</button>
-            </div>
           </div>
         </div>
       </header>
@@ -327,9 +305,6 @@ export default function Home() {
                 </h3>
                 <div className="mt-2 text-red-700">
                   <p>{error}</p>
-                  <p className="mt-2 text-sm">
-                    Make sure the API server is running on http://localhost:8080
-                  </p>
                 </div>
               </div>
             </div>
@@ -341,10 +316,8 @@ export default function Home() {
               No Gunpla Models Found
             </h3>
             <p className="text-gray-600 mb-8 max-w-md mx-auto">
-              Start by running the scraper to collect Gunpla data from Bandai's
-              manual catalog.
+              The catalog is still loading. Check back soon.
             </p>
-            <button className="btn-primary">Run Scraper</button>
           </div>
         ) : (
           <div className="animate-slide-up">
@@ -356,22 +329,6 @@ export default function Home() {
                 <p className="text-gray-600 mt-1">
                   {total} models available with build instructions
                 </p>
-              </div>
-              <div className="flex space-x-3">
-                <select className="input-primary py-2 text-sm">
-                  <option>All Series</option>
-                  <option>Mobile Suit Gundam</option>
-                  <option>Gundam Wing</option>
-                  <option>Gundam SEED</option>
-                  <option>Iron-Blooded Orphans</option>
-                </select>
-                <select className="input-primary py-2 text-sm">
-                  <option>All Grades</option>
-                  <option>HG</option>
-                  <option>RG</option>
-                  <option>MG</option>
-                  <option>PG</option>
-                </select>
               </div>
             </div>
 
