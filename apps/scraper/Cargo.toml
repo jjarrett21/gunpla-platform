@@ -3,24 +3,25 @@ name = "gunpla-scraper"
 version = "0.1.0"
 edition = "2021"
 
-[features]
-default = []
-cli = []
-
 [[bin]]
 name = "gunpla-scraper"
 path = "src/main.rs"
-required-features = ["cli"]
+
+[lib]
+path = "src/lib.rs"
 
 [dependencies]
-reqwest = { version = "0.11", features = ["json"] }
+reqwest = { version = "0.12", features = ["json"] }
 scraper = "0.18"
 tokio = { version = "1.0", features = ["full"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-uuid = { version = "1.0", features = ["v4"] }
 chrono = { version = "0.4", features = ["serde"] }
 anyhow = "1.0"
-url = "2.4"
+clap = { version = "4", features = ["derive"] }
 sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "postgres", "chrono"] }
 gunpla-db = { path = "../../crates/gunpla-db" }
+
+[dev-dependencies]
+tokio = { version = "1.0", features = ["macros", "rt-multi-thread", "time"] }
+sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "postgres"] }
