@@ -2,18 +2,35 @@
 
 import { useState, useEffect } from "react";
 
-interface GunplaModel {
-  id: string;
+interface Kit {
+  id: number;
   name: string;
-  grade: string;
-  scale: string;
+  name_en: string | null;
+  product_code: string;
+  brand: string;
   series: string;
-  price: number;
+  grade: string | null;
+  is_gunpla: boolean;
+  release_date: string | null;
   image_url: string;
-  manual_pdf_url: string | null;
-  release_date: string;
-  manufacturer: string;
+  pdf_url: string | null;
+  page_count: number | null;
+  crawled_at: string;
 }
+
+interface KitsListResponse {
+  items: Kit[];
+  total: number;
+  page: number;
+  per_page: number;
+}
+
+const apiBase = () =>
+  process.env.NEXT_PUBLIC_API_URL ||
+  process.env.API_URL ||
+  "http://localhost:8080";
+
+const displayTitle = (kit: Kit) => kit.name_en ?? kit.name;
 
 const LoadingSkeleton = () => (
   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
@@ -30,22 +47,6 @@ const LoadingSkeleton = () => (
   </div>
 );
 
-const SearchIcon = () => (
-  <svg
-    className="w-5 h-5"
-    fill="none"
-    stroke="currentColor"
-    viewBox="0 0 24 24"
-  >
-    <path
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      strokeWidth={2}
-      d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"
-    />
-  </svg>
-);
-
 const ManualIcon = () => (
   <svg
     className="w-4 h-4"
@@ -58,22 +59,6 @@ const ManualIcon = () => (
       strokeLinejoin="round"
       strokeWidth={2}
       d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"
-    />
-  </svg>
-);
-
-const CloseIcon = () => (
-  <svg
-    className="w-5 h-5"
-    fill="none"
-    stroke="currentColor"
-    viewBox="0 0 24 24"
-  >
-    <path
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      strokeWidth={2}
-      d="M6 18L18 6M6 6l12 12"
     />
   </svg>
 );
@@ -94,29 +79,111 @@ const ExternalLinkIcon = () => (
   </svg>
 );
 
+function KitCard({ kit, index }: { kit: Kit; index: number }) {
+  const title = displayTitle(kit);
+  return (
+    <div
+      key={kit.id}
+      className="card p-0 overflow-hidden group"
+      style={{ animationDelay: `${index * 50}ms` }}
+    >
+      <div className="relative h-48 bg-gray-100 overflow-hidden">
+        {kit.image_url && (
+          <img
+            src={kit.image_url}
+            alt={title}
+            className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500"
+          />
+        )}
+        <div className="absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300" />
+      </div>
+
+      <div className="p-6">
+        <h3 className="text-lg font-bold text-gray-900 mb-1 line-clamp-2 group-hover:text-primary-600 transition-colors">
+          {title}
+        </h3>
+        {kit.name_en && (
+          <p className="text-sm text-gray-500 mb-3 line-clamp-2">{kit.name}</p>
+        )}
+
+        <div className="flex flex-wrap gap-2 mb-3">
+          {kit.grade && (
+            <span className="px-2 py-1 bg-blue-100 text-blue-800 text-xs font-semibold rounded-full">
+              {kit.grade}
+            </span>
+          )}
+        </div>
+
+        <div className="space-y-2 text-sm text-gray-600 mb-4">
+          <div className="flex items-center justify-between">
+            <span className="font-medium">Series:</span>
+            <span className="text-right">{kit.series}</span>
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between pt-4 border-t border-gray-100">
+          <div className="flex space-x-3">
+            <a
+              href={kit.image_url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex items-center space-x-1 text-blue-600 hover:text-blue-800 text-sm font-medium transition-colors"
+            >
+              <ExternalLinkIcon />
+              <span>Image</span>
+            </a>
+            {kit.pdf_url && (
+              <a
+                href={kit.pdf_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center space-x-1 text-green-600 hover:text-green-800 text-sm font-medium transition-colors"
+              >
+                <ManualIcon />
+                <span>Manual</span>
+              </a>
+            )}
+          </div>
+          {kit.release_date && (
+            <span className="text-xs text-gray-400">{kit.release_date}</span>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function Home() {
-  const [models, setModels] = useState<GunplaModel[]>([]);
+  const [kits, setKits] = useState<Kit[]>([]);
+  const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [searchLoading, setSearchLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
-  const [searchResults, setSearchResults] = useState<GunplaModel[]>([]);
-  const [selectedModel, setSelectedModel] = useState<GunplaModel | null>(null);
-  const [showPDF, setShowPDF] = useState(false);
+  const [searchResults, setSearchResults] = useState<Kit[]>([]);
+  const [searchTotal, setSearchTotal] = useState(0);
+  const [activeSearch, setActiveSearch] = useState("");
+
+  const fetchKits = async (q?: string) => {
+    const params = new URLSearchParams();
+    if (q?.trim()) {
+      params.set("q", q.trim());
+    }
+    const qs = params.toString();
+    const url = `${apiBase()}/api/v1/kits${qs ? `?${qs}` : ""}`;
+    const response = await fetch(url);
+    if (!response.ok) {
+      throw new Error("Failed to fetch kits");
+    }
+    return (await response.json()) as KitsListResponse;
+  };
 
   useEffect(() => {
-    const fetchModels = async () => {
+    const load = async () => {
       try {
-        const apiUrl =
-          process.env.NEXT_PUBLIC_API_URL ||
-          process.env.API_URL ||
-          "http://localhost:8080";
-        const response = await fetch(`${apiUrl}/api/v1/gunpla`);
-        if (response.ok) {
-          const data = await response.json();
-          setModels(data);
-        } else {
-          throw new Error("Failed to fetch models");
-        }
+        const data = await fetchKits();
+        setKits(data.items);
+        setTotal(data.total);
       } catch (err) {
         setError(err instanceof Error ? err.message : "Unknown error");
       } finally {
@@ -124,38 +191,23 @@ export default function Home() {
       }
     };
 
-    fetchModels();
+    load();
   }, []);
 
   const searchGunpla = async () => {
     if (!searchQuery.trim()) return;
 
-    setLoading(true);
+    setSearchLoading(true);
     try {
-      const response = await fetch(
-        `${process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080"}/api/v1/gunpla/search?q=${encodeURIComponent(searchQuery)}`
-      );
-      if (response.ok) {
-        const data = await response.json();
-        setSearchResults(data);
-      } else {
-        console.error("Search failed");
-      }
-    } catch (error) {
-      console.error("Search error:", error);
+      const data = await fetchKits(searchQuery);
+      setSearchResults(data.items);
+      setSearchTotal(data.total);
+      setActiveSearch(searchQuery.trim());
+    } catch (err) {
+      console.error("Search error:", err);
     } finally {
-      setLoading(false);
+      setSearchLoading(false);
     }
-  };
-
-  const openPDF = (model: GunplaModel) => {
-    setSelectedModel(model);
-    setShowPDF(true);
-  };
-
-  const closePDF = () => {
-    setShowPDF(false);
-    setSelectedModel(null);
   };
 
   if (loading) {
@@ -180,7 +232,6 @@ export default function Home() {
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-50 via-blue-50 to-indigo-50">
-      {/* Header */}
       <header className="glass border-b border-white/20 sticky top-0 z-40">
         <div className="container mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex justify-between items-center py-4">
@@ -205,7 +256,6 @@ export default function Home() {
         </div>
       </header>
 
-      {/* Hero Search Section */}
       <div className="bg-gradient-to-r from-primary-600 via-blue-600 to-indigo-600 text-white">
         <div className="container mx-auto px-4 sm:px-6 lg:px-8 py-16">
           <div className="max-w-4xl mx-auto text-center">
@@ -230,10 +280,10 @@ export default function Home() {
                 />
                 <button
                   onClick={searchGunpla}
-                  disabled={loading}
+                  disabled={searchLoading}
                   className="px-8 py-4 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white font-semibold rounded-xl transition-all transform hover:scale-105 focus:ring-4 focus:ring-blue-200"
                 >
-                  {loading ? "Searching..." : "Search"}
+                  {searchLoading ? "Searching..." : "Search"}
                 </button>
               </div>
             </div>
@@ -241,123 +291,29 @@ export default function Home() {
         </div>
       </div>
 
-      {/* Search Results */}
       {searchResults.length > 0 && (
         <div className="container mx-auto px-4 sm:px-6 lg:px-8 py-8">
           <div className="flex items-center justify-between mb-6">
             <h3 className="text-2xl font-bold text-gray-900">
               Search Results
+              {activeSearch && (
+                <span className="text-gray-500 font-normal text-lg ml-2">
+                  for &quot;{activeSearch}&quot;
+                </span>
+              )}
               <span className="ml-3 bg-primary-100 text-primary-700 px-3 py-1 rounded-full text-sm font-medium">
-                {searchResults.length}
+                {searchTotal}
               </span>
             </h3>
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 mb-8">
-            {searchResults.map((model, index) => (
-              <div
-                key={model.id}
-                className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden hover:shadow-lg transition-all duration-300 hover:-translate-y-1"
-                style={{ animationDelay: `${index * 0.1}s` }}
-              >
-                <div className="aspect-square overflow-hidden">
-                  <img
-                    src={model.image_url}
-                    alt={model.name}
-                    className="w-full h-full object-cover hover:scale-110 transition-transform duration-300"
-                  />
-                </div>
-
-                <div className="p-6">
-                  <h4 className="font-bold text-lg text-gray-900 mb-2 line-clamp-2">
-                    {model.name}
-                  </h4>
-
-                  <div className="flex flex-wrap gap-2 mb-4">
-                    <span className="px-2 py-1 bg-blue-100 text-blue-800 text-xs font-semibold rounded-full">
-                      {model.grade}
-                    </span>
-                    <span className="px-2 py-1 bg-green-100 text-green-800 text-xs font-semibold rounded-full">
-                      {model.scale}
-                    </span>
-                  </div>
-
-                  <p className="text-gray-600 text-sm mb-4">{model.series}</p>
-
-                  <div className="flex items-center justify-between">
-                    <span className="text-xl font-bold text-gray-900">
-                      ${model.price}
-                    </span>
-
-                    {model.manual_pdf_url && (
-                      <button
-                        onClick={() => openPDF(model)}
-                        className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white text-sm font-medium rounded-lg transition-all transform hover:scale-105 focus:ring-4 focus:ring-red-200"
-                      >
-                        View Manual
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6 mb-8">
+            {searchResults.map((kit, index) => (
+              <KitCard key={kit.id} kit={kit} index={index} />
             ))}
           </div>
         </div>
       )}
 
-      {/* PDF Modal */}
-      {showPDF && selectedModel && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div
-            className="absolute inset-0 bg-black bg-opacity-50 backdrop-blur-sm"
-            onClick={closePDF}
-          ></div>
-
-          <div className="relative bg-white rounded-xl shadow-2xl max-w-4xl w-full h-5/6 flex flex-col">
-            <div className="flex items-center justify-between p-4 border-b">
-              <h3 className="text-lg font-semibold text-gray-900">
-                {selectedModel.name} - Build Manual
-              </h3>
-              <button
-                onClick={closePDF}
-                className="p-2 hover:bg-gray-100 rounded-lg transition-colors"
-              >
-                <svg
-                  className="w-6 h-6"
-                  fill="none"
-                  stroke="currentColor"
-                  viewBox="0 0 24 24"
-                >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth={2}
-                    d="M6 18L18 6M6 6l12 12"
-                  />
-                </svg>
-              </button>
-            </div>
-
-            <div className="flex-1 p-4">
-              {selectedModel.manual_pdf_url ? (
-                <iframe
-                  src={selectedModel.manual_pdf_url}
-                  className="w-full h-full border-0 rounded-lg"
-                  title={`${selectedModel.name} Manual`}
-                />
-              ) : (
-                <div className="flex items-center justify-center h-full text-gray-500">
-                  <div className="text-center">
-                    <div className="text-4xl mb-4">📄</div>
-                    <p>No manual available for this model</p>
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Main Content */}
       <main className="container mx-auto px-4 sm:px-6 lg:px-8 py-8">
         {error ? (
           <div className="bg-red-50 border border-red-200 rounded-2xl p-6 mb-8 animate-slide-up">
@@ -378,15 +334,15 @@ export default function Home() {
               </div>
             </div>
           </div>
-        ) : models.length === 0 ? (
+        ) : kits.length === 0 ? (
           <div className="text-center py-16">
             <div className="text-8xl mb-6">🤖</div>
             <h3 className="text-2xl font-bold text-gray-900 mb-4">
               No Gunpla Models Found
             </h3>
             <p className="text-gray-600 mb-8 max-w-md mx-auto">
-              Start by running the scraper to collect some Gunpla data from
-              various sources!
+              Start by running the scraper to collect Gunpla data from Bandai's
+              manual catalog.
             </p>
             <button className="btn-primary">Run Scraper</button>
           </div>
@@ -398,7 +354,7 @@ export default function Home() {
                   Gunpla Collection
                 </h2>
                 <p className="text-gray-600 mt-1">
-                  {models.length} models available with build instructions
+                  {total} models available with build instructions
                 </p>
               </div>
               <div className="flex space-x-3">
@@ -410,92 +366,24 @@ export default function Home() {
                   <option>Iron-Blooded Orphans</option>
                 </select>
                 <select className="input-primary py-2 text-sm">
-                  <option>All Scales</option>
-                  <option>1/144</option>
-                  <option>1/100</option>
-                  <option>1/60</option>
+                  <option>All Grades</option>
+                  <option>HG</option>
+                  <option>RG</option>
+                  <option>MG</option>
+                  <option>PG</option>
                 </select>
               </div>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
-              {models.map((model, index) => (
-                <div
-                  key={model.id}
-                  className="card p-0 overflow-hidden group"
-                  style={{ animationDelay: `${index * 50}ms` }}
-                >
-                  <div className="relative h-48 bg-gray-100 overflow-hidden">
-                    {model.image_url && (
-                      <img
-                        src={model.image_url}
-                        alt={model.name}
-                        className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500"
-                      />
-                    )}
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300" />
-                  </div>
-
-                  <div className="p-6">
-                    <h3 className="text-lg font-bold text-gray-900 mb-3 line-clamp-2 group-hover:text-primary-600 transition-colors">
-                      {model.name}
-                    </h3>
-
-                    <div className="space-y-2 text-sm text-gray-600 mb-4">
-                      <div className="flex items-center justify-between">
-                        <span className="font-medium">Series:</span>
-                        <span className="text-right">{model.series}</span>
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <span className="font-medium">Scale:</span>
-                        <span className="font-mono bg-gray-100 px-2 py-1 rounded text-xs">
-                          {model.scale}
-                        </span>
-                      </div>
-                      {model.price && (
-                        <div className="flex items-center justify-between">
-                          <span className="font-medium">Price:</span>
-                          <span className="text-primary-600 font-bold">
-                            ¥{model.price.toLocaleString()}
-                          </span>
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="flex items-center justify-between pt-4 border-t border-gray-100">
-                      <div className="flex space-x-3">
-                        <a
-                          href={model.image_url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="flex items-center space-x-1 text-blue-600 hover:text-blue-800 text-sm font-medium transition-colors"
-                        >
-                          <ExternalLinkIcon />
-                          <span>Source</span>
-                        </a>
-                        {model.manual_pdf_url && (
-                          <button
-                            onClick={() => openPDF(model)}
-                            className="flex items-center space-x-1 text-green-600 hover:text-green-800 text-sm font-medium transition-colors"
-                          >
-                            <ManualIcon />
-                            <span>Manual</span>
-                          </button>
-                        )}
-                      </div>
-                      <span className="text-xs text-gray-400">
-                        {new Date(model.release_date).toLocaleDateString()}
-                      </span>
-                    </div>
-                  </div>
-                </div>
+              {kits.map((kit, index) => (
+                <KitCard key={kit.id} kit={kit} index={index} />
               ))}
             </div>
           </div>
         )}
       </main>
 
-      {/* Footer */}
       <footer className="bg-gray-900 text-white mt-16">
         <div className="container mx-auto px-4 sm:px-6 lg:px-8 py-8">
           <div className="text-center">
