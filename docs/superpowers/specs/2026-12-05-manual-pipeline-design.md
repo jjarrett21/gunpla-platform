@@ -1,6 +1,6 @@
 # Real Manual Pipeline — Design
 
-Date: 2026-12-05 · Status: draft, awaiting approval
+Date: 2026-12-05 · Status: approved 2026-12-05
 
 ## Intent
 
@@ -56,7 +56,7 @@ The user picked "keep Rust, make it real".
 
 - `crawl`: walk the index pages, fetch each new detail page, parse it, upsert `kits`. About 1 request/second, an identifying User-Agent, retries with backoff, resumable (skips kits already stored unless `--refresh`). Filters to Gunpla brands. Before writing the filter, the builder lists the distinct brand values from a crawl.
 - `pages --kit <id> | --all`: download the PDF to `data/pdfs/`, render each page to PNG with `pdftoppm` (poppler; shell out, no PDF crate), write `pages`.
-- `steps --kit <id> | --limit N`: send each page image to Claude's vision API (`claude-sonnet-5-5`, key from `ANTHROPIC_API_KEY`) and ask for JSON `[{step_no, x, y, w, h, confidence}]`; validate and store. Pages are wide spreads, so tile them if accuracy needs it (the builder decides from the sample).
+- `steps --kit <id> | --limit N`: **no API key needed.** Primary detector is classical CV: find the black step-number boxes (OpenCV), read the digits (Tesseract), and derive each step's region from the panel lines and the next step's number. Store `[{step_no, x, y, w, h, confidence}]` with `model = "cv"`. Fallback, only if CV misses the 90% bar: headless Claude Code (`claude -p`, the user's subscription) given the page image, asked for the same JSON, `model = "claude-cli"`. CV can be a small Python script the Rust binary shells out to (like `pdftoppm`) if Rust OpenCV bindings prove painful; that's the builder's call.
 - Delete all `simulate_*` code.
 
 ### API (`apps/api`)
@@ -79,7 +79,7 @@ The user believes the manuals can be turned into 3D. Bandai's manual art is rend
 ## Constraints
 
 - **Copyright.** Manuals are Bandai's. During development we cache PDFs and page images locally (`data/`, gitignored). **Before any public launch** the user decides whether to serve cropped step images (that's rehosting) or render Bandai's PDF on the client. Until then the page-image route is behind a dev flag.
-- **Vision cost.** It scales with pages. Validate on a 20-kit sample first, report accuracy and cost per kit, then decide whether to run all kits.
+- **Step detection quality.** Validate on a 20-kit sample first and report accuracy before running all kits.
 - Native dependency: poppler `pdftoppm` (Homebrew locally; `poppler-utils` in the Docker image).
 
 ## Verification
@@ -93,10 +93,10 @@ The user believes the manuals can be turned into 3D. Bandai's manual art is rend
 
 - **Deployment:** SQLite is local/dev-only this phase. Hosting (and whether to move to Postgres) is decided with the platform choice next phase.
 - **Non-Gunpla kits:** stored, not dropped, with an `is_gunpla` flag on `kits`; the API filters on it. Resume and `--refresh` stay simple.
-- **English search:** during `crawl`, fill `name_en` with a cheap model call (`claude-haiku-5-5`) that gives the English/romaji kit name (e.g. "HG Zaku II"). Search matches `name`, `name_en`, and `product_code`.
+- **English search:** a separate `names` subcommand fills `name_en` by batching about 100 Japanese names per headless `claude -p` call (no API key), returning English/romaji kit names (e.g. "HG Zaku II"). Search matches `name`, `name_en`, and `product_code`.
 - **Missing or multiple manuals:** recon shows one `/pdf/{id}.pdf` per detail id. A missing PDF (404) stores `pdf_url = NULL` and the kit is skipped by `pages`/`steps`.
 - **Step-detection bar:** measured per step across the 3 labeled manuals. An agent hand-labels them; the user spot-checks.
-- **Vision spend cap:** the 20-kit sample stops at $10; `steps` prints its running cost.
+- **No Anthropic API key:** step detection is CV-first; any LLM use goes through headless `claude -p` on the user's subscription.
 - **Page images:** the web app doesn't use them this phase; the dev-only route exists for the next phase's viewer.
 
 ## Left to the builder
