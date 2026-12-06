@@ -29,7 +29,7 @@ pub struct Page {
     pub image_path: String,
 }
 
-#[derive(Debug, Clone, sqlx::FromRow)]
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct Step {
     pub kit_id: i64,
     pub step_no: i64,
