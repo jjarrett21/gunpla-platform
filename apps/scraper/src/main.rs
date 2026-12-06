@@ -197,9 +197,9 @@ async fn main() -> Result<()> {
     let search_terms = vec!["Barbatos", "RX-78-2", "Strike Freedom", "Wing Zero"];
     
     for term in search_terms {
-        println!("\n{'='*50}");
+        println!("\n{}", "=".repeat(50));
         println!("Searching for: {}", term);
-        println!("{'='*50}");
+        println!("{}", "=".repeat(50));
         
         match scraper.search_model(term).await {
             Ok(models) => {

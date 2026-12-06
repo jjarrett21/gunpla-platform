@@ -1,0 +1,7 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/gunpla-db",
+    "apps/api",
+    "apps/scraper",
+]
