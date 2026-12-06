@@ -1,6 +1,7 @@
 use clap::{Parser, Subcommand};
 use gunpla_scraper::crawl::{self, CrawlOpts};
 use gunpla_scraper::http;
+use gunpla_scraper::pages::{self, PagesOpts};
 use gunpla_db::connect;
 use std::time::Duration;
 
@@ -47,6 +48,7 @@ async fn main() -> anyhow::Result<()> {
     let database_url = std::env::var("DATABASE_URL")
         .unwrap_or_else(|_| "postgres://localhost/gunpla".to_string());
     let pool = connect(&database_url).await?;
+    let repo_root = pages::repo_root();
 
     match cli.command {
         Commands::Crawl {
@@ -66,8 +68,18 @@ async fn main() -> anyhow::Result<()> {
             )
             .await?;
         }
-        Commands::Pages { .. } => {
-            anyhow::bail!("pages command: use after pages module is wired");
+        Commands::Pages { kit, limit } => {
+            if kit.is_none() && limit.is_none() {
+                anyhow::bail!("pages requires --kit ID or --limit N");
+            }
+            let fetcher = http::Fetcher::new(Duration::from_secs(1));
+            pages::run(
+                &pool,
+                &fetcher,
+                PagesOpts { kit_id: kit, limit },
+                &repo_root,
+            )
+            .await?;
         }
         Commands::Steps { .. } => {
             anyhow::bail!("steps command not implemented yet");
