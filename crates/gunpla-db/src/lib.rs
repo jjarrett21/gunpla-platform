@@ -79,7 +79,8 @@ pub async fn upsert_kit(pool: &PgPool, kit: &Kit) -> anyhow::Result<()> {
             release_date = EXCLUDED.release_date,
             image_url = EXCLUDED.image_url,
             pdf_url = EXCLUDED.pdf_url,
-            page_count = EXCLUDED.page_count,
+            page_count = CASE WHEN kits.pdf_url IS NOT DISTINCT FROM EXCLUDED.pdf_url
+                THEN COALESCE(EXCLUDED.page_count, kits.page_count) ELSE EXCLUDED.page_count END,
             crawled_at = EXCLUDED.crawled_at
         "#,
     )
@@ -138,15 +139,16 @@ fn append_kit_filters<'a>(builder: &mut QueryBuilder<'a, Postgres>, q: &'a KitQu
         builder.push_bind(grade);
     }
     if let Some(term) = &q.q {
+        let term: String = term.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
         if !term.is_empty() {
             push_where(builder);
             builder.push("(");
             builder.push("name ILIKE '%' || ");
-            builder.push_bind(term);
+            builder.push_bind(term.clone());
             builder.push(" || '%' OR name_en ILIKE '%' || ");
-            builder.push_bind(term);
+            builder.push_bind(term.clone());
             builder.push(" || '%' OR product_code ILIKE '%' || ");
-            builder.push_bind(term);
+            builder.push_bind(term.clone());
             builder.push(" || '%')");
         }
     }
@@ -157,11 +159,12 @@ pub async fn list_kits(pool: &PgPool, q: &KitQuery) -> anyhow::Result<(Vec<Kit>,
     append_kit_filters(&mut count_builder, q);
     let total: i64 = count_builder.build_query_scalar().fetch_one(pool).await?;
 
-    let offset = (q.page.saturating_sub(1)) * q.per_page;
+    let per_page = q.per_page.clamp(1, 100);
+    let offset = (q.page.max(1) - 1).saturating_mul(per_page);
     let mut list_builder = QueryBuilder::new("SELECT * FROM kits");
     append_kit_filters(&mut list_builder, q);
     list_builder.push(" ORDER BY release_date DESC NULLS LAST, id DESC LIMIT ");
-    list_builder.push_bind(q.per_page);
+    list_builder.push_bind(per_page);
     list_builder.push(" OFFSET ");
     list_builder.push_bind(offset);
 
@@ -212,6 +215,10 @@ pub async fn set_name_en(pool: &PgPool, id: i64, name_en: &str) -> anyhow::Resul
 
 pub async fn replace_pages(pool: &PgPool, kit_id: i64, pages: &[Page]) -> anyhow::Result<()> {
     let mut tx = pool.begin().await?;
+    sqlx::query("SELECT 1 FROM kits WHERE id = $1 FOR UPDATE")
+        .bind(kit_id)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("DELETE FROM pages WHERE kit_id = $1")
         .bind(kit_id)
         .execute(&mut *tx)
@@ -224,7 +231,7 @@ pub async fn replace_pages(pool: &PgPool, kit_id: i64, pages: &[Page]) -> anyhow
             VALUES ($1, $2, $3, $4, $5)
             "#,
         )
-        .bind(page.kit_id)
+        .bind(kit_id)
         .bind(page.page_no)
         .bind(page.width_px)
         .bind(page.height_px)
@@ -256,6 +263,10 @@ pub async fn pages_for_kit(pool: &PgPool, kit_id: i64) -> anyhow::Result<Vec<Pag
 
 pub async fn replace_steps(pool: &PgPool, kit_id: i64, steps: &[Step]) -> anyhow::Result<()> {
     let mut tx = pool.begin().await?;
+    sqlx::query("SELECT 1 FROM kits WHERE id = $1 FOR UPDATE")
+        .bind(kit_id)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("DELETE FROM steps WHERE kit_id = $1")
         .bind(kit_id)
         .execute(&mut *tx)
@@ -268,7 +279,7 @@ pub async fn replace_steps(pool: &PgPool, kit_id: i64, steps: &[Step]) -> anyhow
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
             "#,
         )
-        .bind(step.kit_id)
+        .bind(kit_id)
         .bind(step.page_no)
         .bind(step.step_no)
         .bind(step.x)

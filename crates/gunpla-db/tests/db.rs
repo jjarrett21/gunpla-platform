@@ -229,3 +229,51 @@ async fn replace_pages_sets_page_count(pool: PgPool) -> sqlx::Result<()> {
     assert!(!needing_after.iter().any(|k| k.id == 5545));
     Ok(())
 }
+fn q(term: &str, page: i64) -> KitQuery {
+    KitQuery { q: Some(term.to_string()), grade: None, gunpla_only: false, page, per_page: 24 }
+}
+
+fn page(kit_id: i64, page_no: i64) -> Page {
+    Page { kit_id, page_no, width_px: 10, height_px: 10, image_path: format!("{kit_id}/{page_no}.png") }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn search_wildcards_are_literal(pool: PgPool) -> sqlx::Result<()> {
+    upsert_kit(&pool, &sample_kit(1, "MG Zaku", None, "111", true)).await.unwrap();
+    upsert_kit(&pool, &sample_kit(2, "HG 100% Gundam", None, "222", true)).await.unwrap();
+    assert_eq!(list_kits(&pool, &q("%", 1)).await.unwrap().1, 1);
+    assert_eq!(list_kits(&pool, &q("_", 1)).await.unwrap().1, 0);
+    Ok(())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn huge_or_zero_page_does_not_panic(pool: PgPool) -> sqlx::Result<()> {
+    upsert_kit(&pool, &sample_kit(1, "MG Zaku", None, "111", true)).await.unwrap();
+    assert_eq!(list_kits(&pool, &q("zaku", i64::MAX)).await.unwrap().0.len(), 0);
+    assert_eq!(list_kits(&pool, &q("zaku", 0)).await.unwrap().0.len(), 1);
+    Ok(())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn replace_pages_uses_given_kit_id(pool: PgPool) -> sqlx::Result<()> {
+    upsert_kit(&pool, &sample_kit(1, "a", None, "1", true)).await.unwrap();
+    upsert_kit(&pool, &sample_kit(2, "b", None, "2", true)).await.unwrap();
+    replace_pages(&pool, 1, &[page(2, 1)]).await.unwrap();
+    assert_eq!(gunpla_db::pages_for_kit(&pool, 1).await.unwrap().len(), 1);
+    assert_eq!(gunpla_db::pages_for_kit(&pool, 2).await.unwrap().len(), 0);
+    Ok(())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn recrawl_keeps_page_count_for_same_pdf(pool: PgPool) -> sqlx::Result<()> {
+    let kit = sample_kit(5545, "MG", None, "2815193", true);
+    upsert_kit(&pool, &kit).await.unwrap();
+    replace_pages(&pool, 5545, &[page(5545, 1), page(5545, 2)]).await.unwrap();
+    upsert_kit(&pool, &kit).await.unwrap();
+    assert_eq!(get_kit(&pool, 5545).await.unwrap().unwrap().page_count, Some(2));
+    let mut changed = kit.clone();
+    changed.pdf_url = Some("https://manual.bandai-hobby.net/pdf/9999.pdf".into());
+    upsert_kit(&pool, &changed).await.unwrap();
+    assert_eq!(get_kit(&pool, 5545).await.unwrap().unwrap().page_count, None);
+    Ok(())
+}

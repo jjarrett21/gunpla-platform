@@ -45,12 +45,10 @@ pub fn parse_index(html: &str) -> Vec<IndexItem> {
                 .map(|span| span.text().collect::<String>().trim().to_string())
                 .filter(|s| !s.is_empty());
 
-            let mut full_name = name_el.text().collect::<String>();
-            if let Some(ref en) = name_en {
-                if let Some(pos) = full_name.find(en.as_str()) {
-                    full_name.replace_range(pos..pos + en.len(), "");
-                }
-            }
+            let full_name: String = name_el
+                .children()
+                .filter_map(|n| n.value().as_text().map(|t| t.to_string()))
+                .collect();
             let name = full_name.split_whitespace().collect::<Vec<_>>().join(" ");
 
             let image_url = anchor
@@ -90,8 +88,8 @@ pub fn parse_detail(id: i64, html: &str) -> Result<Detail> {
         .to_string();
 
     let dl_sel = Selector::parse("dl.bl_detail_box_item").unwrap();
-    let dt_sel = Selector::parse("dt.bl_detail_box_title").unwrap();
-    let dd_sel = Selector::parse("dd.bl_detail_box_txt").unwrap();
+    let dt_sel = Selector::parse("dt").unwrap();
+    let dd_sel = Selector::parse("dd").unwrap();
 
     let mut product_code = None;
     let mut release_raw = None;
@@ -106,6 +104,9 @@ pub fn parse_detail(id: i64, html: &str) -> Result<Detail> {
         };
         let label = dt.text().collect::<String>().trim().to_string();
         let value = dd.text().collect::<String>().trim().to_string();
+        if value.is_empty() {
+            continue;
+        }
         if label.starts_with("品番") {
             product_code = Some(value);
         } else if label.starts_with("発売日") {
@@ -136,17 +137,15 @@ pub fn parse_detail(id: i64, html: &str) -> Result<Detail> {
     })
 }
 
-fn extract_pdf_url(document: &Html, id: i64) -> Option<String> {
+fn extract_pdf_url(document: &Html, _id: i64) -> Option<String> {
     let manual_sel = Selector::parse("a[data-src]").unwrap();
-    let needle = format!("file=/pdf/{id}.pdf");
-    for anchor in document.select(&manual_sel) {
-        if let Some(data_src) = anchor.value().attr("data-src") {
-            if data_src.contains(&needle) {
-                return Some(format!("https://manual.bandai-hobby.net/pdf/{id}.pdf"));
-            }
-        }
-    }
-    None
+    document.select(&manual_sel).find_map(|anchor| {
+        let data_src = anchor.value().attr("data-src")?;
+        let file = data_src.split(['?', '&']).find_map(|kv| kv.strip_prefix("file="))?;
+        let n = file.strip_prefix("/pdf/")?.strip_suffix(".pdf")?;
+        (!n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+            .then(|| format!("https://manual.bandai-hobby.net/pdf/{n}.pdf"))
+    })
 }
 
 pub fn normalize_release(s: &str) -> Option<String> {
@@ -164,24 +163,15 @@ pub fn normalize_release(s: &str) -> Option<String> {
         return None;
     }
     let rest = parts[1].trim();
-    let (month, day) = if let Some((m, d)) = rest.split_once('月') {
-        let month = m.trim();
-        let day = d.strip_suffix('日').unwrap_or(d).trim();
-        (month, day)
-    } else {
-        return None;
-    };
-    if !month.chars().all(|c| c.is_ascii_digit()) {
-        return None;
+    let (m, d) = rest.split_once('月')?;
+    let y: i32 = year.parse().ok()?;
+    let m: u32 = m.trim().parse().ok()?;
+    let d = d.trim();
+    if d.is_empty() {
+        return (1..=12).contains(&m).then(|| format!("{y}-{m:02}"));
     }
-    let month = format!("{month:0>2}");
-    if day.is_empty() {
-        return Some(format!("{year}-{month}"));
-    }
-    if !day.chars().all(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    Some(format!("{year}-{month}-{day:0>2}"))
+    let d: u32 = d.strip_suffix('日')?.trim().parse().ok()?;
+    chrono::NaiveDate::from_ymd_opt(y, m, d).map(|dt| dt.format("%Y-%m-%d").to_string())
 }
 
 pub fn parse_grade(brand: &str, name: &str) -> Option<String> {
@@ -203,7 +193,7 @@ fn name_starts_with_grade(name: &str, grade: &str) -> bool {
         return false;
     }
     let rest = &name[grade.len()..];
-    rest.is_empty() || rest.starts_with(' ') || rest.starts_with('/')
+    rest.is_empty() || rest.starts_with(char::is_whitespace) || rest.starts_with('/')
 }
 
 pub fn is_gunpla(series: &str) -> bool {

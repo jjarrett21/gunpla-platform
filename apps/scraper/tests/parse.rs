@@ -79,3 +79,15 @@ fn normalize_release_cases() {
     assert_eq!(normalize_release(""), None);
     assert_eq!(normalize_release("未定"), None);
 }
+#[test]
+fn review_regressions() {
+    use gunpla_scraper::parse::*;
+    assert_eq!(normalize_release("2026年 月発売"), None);
+    assert_eq!(normalize_release("2026年2月30日発売"), None);
+    assert_eq!(normalize_release("2026年13月発売"), None);
+    assert_eq!(parse_grade("その他", "HG　ガンダム"), Some("HG".into()));
+    let html = include_str!("fixtures/detail_5545_mg_zaku.html").replace("file=/pdf/5545.pdf", "file=/pdf/1234.pdf");
+    assert_eq!(parse_detail(5545, &html).unwrap().pdf_url.as_deref(), Some("https://manual.bandai-hobby.net/pdf/1234.pdf"));
+    let html = include_str!("fixtures/detail_5545_mg_zaku.html").replace("file=/pdf/5545.pdf", "file=/pdf/5545.pdf.bak");
+    assert_eq!(parse_detail(5545, &html).unwrap().pdf_url, None);
+}
