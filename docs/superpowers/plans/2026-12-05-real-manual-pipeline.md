@@ -2,11 +2,11 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Replace the prototype's fake data with a real Bandai manual catalog (crawl → SQLite → API → web), plus per-step boxes on every manual page, with no API key.
+**Goal:** Replace the prototype's fake data with a real Bandai manual catalog (crawl → Postgres → API → web, deployed on Railway), plus per-step boxes on every manual page, with no API key.
 
 **Architecture:** A Cargo workspace at the repo root holds three Rust crates: `crates/gunpla-db` (schema, migrations, queries), `apps/scraper` (CLI: `crawl`, `pages`, `steps`, `names`), and `apps/api` (axum, read-only over the DB). Step detection is a standalone Python/OpenCV/Tesseract script that the scraper shells out to, like `pdftoppm`. The Next.js page in `apps/web` reads the new API.
 
-**Tech Stack:** Rust 1.87, axum 0.7, sqlx 0.8 (sqlite, runtime queries only, no `query!` macros so builds don't need `DATABASE_URL`), clap 4, reqwest 0.12, `scraper` 0.18; poppler `pdftoppm`; Python 3.12 via `uv run` inline-script deps (opencv-python-headless, pytesseract, numpy) + Homebrew `tesseract`; headless `claude -p`; Next.js (existing).
+**Tech Stack:** Rust 1.87, axum 0.7, sqlx 0.8 (postgres, runtime queries only, no `query!` macros so builds don't need a live DB), clap 4, reqwest 0.12, `scraper` 0.18; poppler `pdftoppm`; Python 3.12 via `uv run` inline-script deps (opencv-python-headless, pytesseract, numpy) + Homebrew `tesseract`; headless `claude -p`; Next.js (existing); Railway (Postgres + `api` + `web` services).
 
 **Spec:** `docs/superpowers/specs/2026-12-05-manual-pipeline-design.md`
 
@@ -14,10 +14,10 @@
 
 - Only manual source: `https://manual.bandai-hobby.net` (`/?page=N`, `/menus/detail/{id}`, `/pdf/{id}.pdf`). No dalong.net, no retailers, no `simulate_*` code left anywhere.
 - Crawl politeness: ≤ 1 request/second, User-Agent `gunpla-platform-crawler/0.1 (personal project)`, 3 retries with exponential backoff (1s, 2s, 4s), resumable.
-- `DATABASE_URL` env var, default `sqlite://data/gunpla.db?mode=rwc`. Data dir `data/` (gitignored): `data/pdfs/{id}.pdf`, `data/pages/{id}/{page_no}.png`.
+- `DATABASE_URL` env var, default `postgres://localhost/gunpla` (local Homebrew Postgres 17 is running). Tests use `#[sqlx::test(migrations = "<path to crates/gunpla-db/migrations>")]` with `DATABASE_URL=postgres://localhost/postgres` so each test gets a throwaway DB. Data dir `data/` (gitignored): `data/pdfs/{id}.pdf`, `data/pages/{id}/{page_no}.png`.
 - No `ANTHROPIC_API_KEY`. Any LLM call goes through `claude -p` subprocess.
 - Page-image HTTP route exists only when `GUNPLA_DEV_FILES=1`.
-- Docker/nginx files are out of scope this phase; don't edit them.
+- Deploy target is Railway (Task 12). nginx.conf and docker-compose files are not used there; leave them alone. The scraper runs locally against Railway's public `DATABASE_URL` (it needs `claude -p`, tesseract and poppler).
 - Commit style: `feat(pipeline): …`, `test(pipeline): …`, `fix(pipeline): …`; end commit messages with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` (or the implementer's own model attribution).
 
 ## Review Focus
@@ -35,7 +35,7 @@
 - **Wave A (parallel):** Task 1, Task 2, Task 5, Task 10
 - **Wave B (parallel, after Task 1 merges):** Task 3 (needs 1+2), Task 4, Task 8, then Task 9 (needs 8)
 - **Wave C (parallel):** Task 6 (needs 4+5), Task 7 (needs 1+3)
-- **Wave D (head):** Task 11 live verification
+- **Wave D (head):** Task 11 live verification, then Task 12 Railway deploy
 
 ---
 
@@ -54,30 +54,30 @@
 pub struct Kit { pub id: i64, pub name: String, pub name_en: Option<String>, pub product_code: String,
   pub brand: String, pub series: String, pub grade: Option<String>, pub is_gunpla: bool,
   pub release_date: Option<String>, pub image_url: String, pub pdf_url: Option<String>,
-  pub page_count: Option<i64>, pub crawled_at: String }           // derive Serialize, sqlx::FromRow, Clone, Debug
+  pub page_count: Option<i64>, pub crawled_at: chrono::DateTime<chrono::Utc> }           // derive Serialize, sqlx::FromRow, Clone, Debug
 pub struct Page { pub kit_id: i64, pub page_no: i64, pub width_px: i64, pub height_px: i64, pub image_path: String }
 pub struct Step { pub kit_id: i64, pub step_no: i64, pub page_no: i64, pub x: f64, pub y: f64,
   pub w: f64, pub h: f64, pub confidence: f64, pub model: String }   // x,y,w,h normalized 0..1
 pub struct KitQuery { pub q: Option<String>, pub grade: Option<String>, pub gunpla_only: bool,
   pub page: i64 /*1-based*/, pub per_page: i64 }
 
-pub async fn connect(url: &str) -> anyhow::Result<SqlitePool>;           // creates file, runs migrations
-pub async fn upsert_kit(pool: &SqlitePool, kit: &Kit) -> anyhow::Result<()>;   // keeps existing name_en if new one is None
-pub async fn kit_exists(pool: &SqlitePool, id: i64) -> anyhow::Result<bool>;
-pub async fn get_kit(pool: &SqlitePool, id: i64) -> anyhow::Result<Option<Kit>>;
-pub async fn list_kits(pool: &SqlitePool, q: &KitQuery) -> anyhow::Result<(Vec<Kit>, i64 /*total*/)>; // ORDER BY release_date DESC NULLS LAST, id DESC
-pub async fn kits_needing_pages(pool: &SqlitePool, limit: i64) -> anyhow::Result<Vec<Kit>>; // pdf_url NOT NULL AND page_count IS NULL AND is_gunpla
-pub async fn kits_missing_name_en(pool: &SqlitePool, limit: i64) -> anyhow::Result<Vec<(i64, String)>>;
-pub async fn set_name_en(pool: &SqlitePool, id: i64, name_en: &str) -> anyhow::Result<()>;
-pub async fn replace_pages(pool: &SqlitePool, kit_id: i64, pages: &[Page]) -> anyhow::Result<()>; // also sets kits.page_count; one transaction
-pub async fn pages_for_kit(pool: &SqlitePool, kit_id: i64) -> anyhow::Result<Vec<Page>>;
-pub async fn replace_steps(pool: &SqlitePool, kit_id: i64, steps: &[Step]) -> anyhow::Result<()>; // delete+insert in one transaction
-pub async fn list_steps(pool: &SqlitePool, kit_id: i64) -> anyhow::Result<Vec<Step>>; // ORDER BY page_no, step_no
+pub async fn connect(url: &str) -> anyhow::Result<PgPool>;               // runs migrations (sqlx::migrate!)
+pub async fn upsert_kit(pool: &PgPool, kit: &Kit) -> anyhow::Result<()>;   // keeps existing name_en if new one is None
+pub async fn kit_exists(pool: &PgPool, id: i64) -> anyhow::Result<bool>;
+pub async fn get_kit(pool: &PgPool, id: i64) -> anyhow::Result<Option<Kit>>;
+pub async fn list_kits(pool: &PgPool, q: &KitQuery) -> anyhow::Result<(Vec<Kit>, i64 /*total*/)>; // ORDER BY release_date DESC NULLS LAST, id DESC
+pub async fn kits_needing_pages(pool: &PgPool, limit: i64) -> anyhow::Result<Vec<Kit>>; // pdf_url NOT NULL AND page_count IS NULL AND is_gunpla
+pub async fn kits_missing_name_en(pool: &PgPool, limit: i64) -> anyhow::Result<Vec<(i64, String)>>;
+pub async fn set_name_en(pool: &PgPool, id: i64, name_en: &str) -> anyhow::Result<()>;
+pub async fn replace_pages(pool: &PgPool, kit_id: i64, pages: &[Page]) -> anyhow::Result<()>; // also sets kits.page_count; one transaction
+pub async fn pages_for_kit(pool: &PgPool, kit_id: i64) -> anyhow::Result<Vec<Page>>;
+pub async fn replace_steps(pool: &PgPool, kit_id: i64, steps: &[Step]) -> anyhow::Result<()>; // delete+insert in one transaction
+pub async fn list_steps(pool: &PgPool, kit_id: i64) -> anyhow::Result<Vec<Step>>; // ORDER BY page_no, step_no
 ```
 
-Schema: `kits(id INTEGER PRIMARY KEY, …)`, `pages PRIMARY KEY(kit_id,page_no)`, `steps PRIMARY KEY(kit_id,page_no,step_no)`, FKs to kits with ON DELETE CASCADE, index on `kits(is_gunpla, release_date)`. Search is `LIKE '%q%'` (case-insensitive) over `name`, `name_en`, `product_code`.
+Schema (BIGINT ids, DOUBLE PRECISION coords, TIMESTAMPTZ crawled_at, TEXT release_date): `kits(id BIGINT PRIMARY KEY, …)`, `pages PRIMARY KEY(kit_id,page_no)`, `steps PRIMARY KEY(kit_id,page_no,step_no)`, FKs to kits with ON DELETE CASCADE, index on `kits(is_gunpla, release_date)`. Search is `ILIKE '%' || $1 || '%'` over `name`, `name_en`, `product_code`.
 
-- [ ] **Step 1: Write failing tests** in `crates/gunpla-db/tests/db.rs`, each on `connect("sqlite::memory:")`:
+- [ ] **Step 1: Write failing tests** in `crates/gunpla-db/tests/db.rs`, each a `#[sqlx::test]` taking a `PgPool`:
   - `upsert_kit_inserts_then_updates`: upsert id 5545, upsert again with a new `name` → `get_kit` returns the new name, `list_kits` total == 1.
   - `upsert_keeps_existing_name_en`: set_name_en(5545,"MG Blaze Zaku Phantom"), upsert with `name_en: None` → still `Some("MG Blaze Zaku Phantom")`.
   - `list_kits_matches_name_en_name_and_code`: kit {name:"MG 1/100 ブレイズザクファントム", name_en:Some("MG Blaze Zaku Phantom"), product_code:"2815193"}; queries `"zaku"`, `"ザク"`, `"2815193"` each return 1; `"barbatos"` returns 0.
@@ -145,7 +145,7 @@ Behavior: for page = start..: parse index; if every id on this page was already 
   - `resume_skips_existing`: run limit 3 twice → detail fetch count on second run == 0 for those ids.
 - [ ] **Step 2: Run** `cargo test -p gunpla-scraper --test crawl` → FAIL.
 - [ ] **Step 3: Implement** `crawl.rs`, `http.rs`, CLI wiring.
-- [ ] **Step 4: Run** tests → PASS; then live: `cargo run -p gunpla-scraper -- crawl --limit 5` → 5 kits printed, `sqlite3 data/gunpla.db 'select id,name,brand,series from kits'` shows real rows.
+- [ ] **Step 4: Run** tests → PASS; then live: `cargo run -p gunpla-scraper -- crawl --limit 5` → 5 kits printed, `psql gunpla -c 'select id,name,brand,series from kits'` shows real rows.
 - [ ] **Step 5: Commit** `feat(pipeline): polite resumable bandai crawler`
 
 ---
@@ -238,9 +238,9 @@ Labels: for each of the 3 manuals, render pages (Task 4's `pdftoppm -r 150`, or 
   - `GET /api/v1/kits/{id}/steps` → `Step[]` (empty if none).
   - `GET /files/pages/{kit}/{page}.png` → file from `data/pages/`, only when `GUNPLA_DEV_FILES=1`, else 404. Reject non-numeric path parts.
   - Remove `/api/v1/gunpla*` and the hardcoded sample data. Keep the existing CORS logic.
-- Expose `pub fn app(pool: SqlitePool) -> Router` from `apps/api/src/lib.rs` for tests.
+- Expose `pub fn app(pool: PgPool) -> Router` from `apps/api/src/lib.rs` for tests.
 
-- [ ] **Step 1: Failing tests** using `tower::ServiceExt::oneshot` on an in-memory DB seeded with 2 gunpla kits + 1 non-gunpla: list total == 2; `?q=zaku` total 1; `/kits/999` → 404; `/kits/{id}/steps` → `[]`; `/files/pages/1/1.png` without env → 404; `/files/pages/..%2F/1.png` → 404/400.
+- [ ] **Step 1: Failing tests** using `tower::ServiceExt::oneshot` on a `#[sqlx::test]` DB seeded with 2 gunpla kits + 1 non-gunpla: list total == 2; `?q=zaku` total 1; `/kits/999` → 404; `/kits/{id}/steps` → `[]`; `/files/pages/1/1.png` without env → 404; `/files/pages/..%2F/1.png` → 404/400.
 - [ ] **Step 2–4:** FAIL → implement → PASS; live: `cargo run -p gunpla-api` then `curl localhost:8080/api/v1/kits?q=zaku` shows real crawled kits.
 - [ ] **Step 5: Commit** `feat(pipeline): kits api over sqlite`
 
@@ -277,3 +277,14 @@ Labels: for each of the 3 manuals, render pages (Task 4's `pdftoppm -r 150`, or 
 - [ ] API + web smoke in browser (gstack `/browse`), screenshot.
 - [ ] `cargo test --workspace`, `uv run --with pytest pytest tools/steps -q`, `npx tsc --noEmit` all green.
 - [ ] Update spec status; summary to the user.
+
+---
+
+### Task 12: Deploy to Railway
+
+**Files:** Rewrite `apps/api/Dockerfile` (build context = repo root so the workspace and `crates/` are visible: `rust:1.87-slim` builder, `cargo build --release -p gunpla-api`, `debian:bookworm-slim` runtime with ca-certificates); `apps/web` deploys with Railway's Node builder (Railpack), no Dockerfile change needed unless the build fails. Create `railway.json` per service only if needed for the Dockerfile path.
+
+- [ ] New Railway project `gunpla-platform`: Postgres plugin, service `api` (Dockerfile `apps/api/Dockerfile`, root `/`, env `DATABASE_URL=${{Postgres.DATABASE_URL}}`, `NODE_ENV=production`, `FRONTEND_URL=<web domain>`), service `web` (root `apps/web`, env `NEXT_PUBLIC_API_URL=<api domain>`). Generate domains for both. `GUNPLA_DEV_FILES` unset in prod.
+- [ ] Locally: `DATABASE_URL=<Railway public Postgres URL> cargo run -p gunpla-scraper -- crawl` (full Gunpla catalog), then `names`. Steps/pages stay local until the copyright decision.
+- [ ] Verify: `curl https://<api>/health`, `curl 'https://<api>/api/v1/kits?q=zaku'` returns real kits; load the web domain with gstack `/browse`, search, open a manual. Screenshot.
+- [ ] Commit `feat(deploy): railway api + web + postgres`

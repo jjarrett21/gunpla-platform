@@ -91,7 +91,7 @@ The user believes the manuals can be turned into 3D. Bandai's manual art is rend
 
 ## Calls made after the builder check (head's calls, user can override)
 
-- **Deployment:** SQLite is local/dev-only this phase. Hosting (and whether to move to Postgres) is decided with the platform choice next phase.
+- **Deployment (user, 2026-12-05):** Railway. That makes it **Postgres** (Railway plugin) instead of SQLite, so the local scraper and the hosted API share one DB. API and web run as Railway services; the scraper runs locally against the public DB URL. Wherever this doc says SQLite, read Postgres.
 - **Non-Gunpla kits:** stored, not dropped, with an `is_gunpla` flag on `kits`; the API filters on it. Resume and `--refresh` stay simple.
 - **English search:** a separate `names` subcommand fills `name_en` by batching about 100 Japanese names per headless `claude -p` call (no API key), returning English/romaji kit names (e.g. "HG Zaku II"). Search matches `name`, `name_en`, and `product_code`.
 - **Missing or multiple manuals:** recon shows one `/pdf/{id}.pdf` per detail id. A missing PDF (404) stores `pdf_url = NULL` and the kit is skipped by `pages`/`steps`.
