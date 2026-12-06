@@ -1,6 +1,7 @@
 use clap::{Parser, Subcommand};
 use gunpla_scraper::crawl::{self, CrawlOpts};
 use gunpla_scraper::http;
+use gunpla_scraper::names::{self, NamesOpts};
 use gunpla_scraper::pages::{self, PagesOpts};
 use gunpla_db::connect;
 use std::time::Duration;
@@ -84,8 +85,15 @@ async fn main() -> anyhow::Result<()> {
         Commands::Steps { .. } => {
             anyhow::bail!("steps command not implemented yet");
         }
-        Commands::Names { .. } => {
-            anyhow::bail!("names command not implemented yet");
+        Commands::Names { batch, limit } => {
+            names::run(
+                &pool,
+                NamesOpts {
+                    batch,
+                    limit,
+                },
+            )
+            .await?;
         }
     }
 
