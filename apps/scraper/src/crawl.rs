@@ -1,0 +1,91 @@
+use crate::parse::{is_gunpla, parse_detail, parse_grade, parse_index};
+use anyhow::Context;
+use chrono::Utc;
+use gunpla_db::{kit_exists, upsert_kit, Kit};
+use sqlx::PgPool;
+use std::collections::HashSet;
+
+#[derive(Debug, Clone)]
+pub struct CrawlOpts {
+    pub limit: Option<u64>,
+    pub refresh: bool,
+    pub start_page: u32,
+}
+
+pub trait PageSource: Send + Sync {
+    fn index(
+        &self,
+        page: u32,
+    ) -> impl std::future::Future<Output = anyhow::Result<String>> + Send;
+    fn detail(
+        &self,
+        id: i64,
+    ) -> impl std::future::Future<Output = anyhow::Result<String>> + Send;
+}
+
+pub async fn run<S: PageSource>(src: &S, pool: &PgPool, opts: CrawlOpts) -> anyhow::Result<()> {
+    let mut seen_this_run: HashSet<i64> = HashSet::new();
+    let mut items_processed = 0u64;
+    let mut page = opts.start_page;
+
+    loop {
+        if opts.limit.is_some_and(|limit| items_processed >= limit) {
+            break;
+        }
+
+        let html = src.index(page).await.context("fetch index page")?;
+        let items = parse_index(&html);
+
+        if !items.is_empty() && items.iter().all(|i| seen_this_run.contains(&i.id)) {
+            break;
+        }
+
+        let mut limit_reached = false;
+        for item in items {
+            seen_this_run.insert(item.id);
+
+            if opts.limit.is_some_and(|limit| items_processed >= limit) {
+                limit_reached = true;
+                break;
+            }
+            items_processed += 1;
+
+            let exists = kit_exists(pool, item.id).await?;
+            if exists && !opts.refresh {
+                continue;
+            }
+
+            let detail_html = src.detail(item.id).await.context("fetch detail")?;
+            let detail = parse_detail(item.id, &detail_html)?;
+            let grade = parse_grade(&detail.brand, &detail.name);
+            let gunpla = is_gunpla(&detail.series);
+
+            let kit = Kit {
+                id: detail.id,
+                name: detail.name,
+                name_en: item.name_en,
+                product_code: detail.product_code,
+                brand: detail.brand,
+                series: detail.series,
+                grade,
+                is_gunpla: gunpla,
+                release_date: detail.release_date,
+                image_url: detail.image_url,
+                pdf_url: detail.pdf_url,
+                page_count: None,
+                crawled_at: Utc::now(),
+            };
+
+            upsert_kit(pool, &kit).await?;
+            println!("crawled kit {} {} ({})", kit.id, kit.name, kit.brand);
+        }
+
+        if limit_reached || opts.limit.is_some_and(|limit| items_processed >= limit) {
+            break;
+        }
+
+        page += 1;
+    }
+
+    Ok(())
+}

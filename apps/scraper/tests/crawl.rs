@@ -1,0 +1,102 @@
+use gunpla_scraper::crawl::{run, CrawlOpts, PageSource};
+use gunpla_db::kit_exists;
+use sqlx::PgPool;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+
+fn fixture(name: &str) -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name);
+    fs::read_to_string(path).expect("read fixture")
+}
+
+struct FakeSource {
+    index_html: String,
+    detail_html: String,
+    index_fetches: Arc<AtomicU32>,
+    detail_fetches: Arc<AtomicU32>,
+}
+
+impl FakeSource {
+    fn new() -> Self {
+        Self {
+            index_html: fixture("index_page1.html"),
+            detail_html: fixture("detail_5545_mg_zaku.html"),
+            index_fetches: Arc::new(AtomicU32::new(0)),
+            detail_fetches: Arc::new(AtomicU32::new(0)),
+        }
+    }
+}
+
+impl PageSource for FakeSource {
+    async fn index(&self, _page: u32) -> anyhow::Result<String> {
+        self.index_fetches.fetch_add(1, Ordering::SeqCst);
+        Ok(self.index_html.clone())
+    }
+
+    async fn detail(&self, _id: i64) -> anyhow::Result<String> {
+        self.detail_fetches.fetch_add(1, Ordering::SeqCst);
+        Ok(self.detail_html.clone())
+    }
+}
+
+#[sqlx::test(migrations = "../../crates/gunpla-db/migrations")]
+async fn stops_when_page_repeats(pool: PgPool) -> sqlx::Result<()> {
+    let src = FakeSource::new();
+    let opts = CrawlOpts {
+        limit: None,
+        refresh: false,
+        start_page: 1,
+    };
+    let result = tokio::time::timeout(std::time::Duration::from_secs(5), run(&src, &pool, opts))
+        .await;
+    assert!(result.is_ok(), "crawl should finish within 5s");
+    result.unwrap().unwrap();
+    assert_eq!(src.index_fetches.load(Ordering::SeqCst), 2);
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../crates/gunpla-db/migrations")]
+async fn limit_respected(pool: PgPool) -> sqlx::Result<()> {
+    let src = FakeSource::new();
+    run(
+        &src,
+        &pool,
+        CrawlOpts {
+            limit: Some(3),
+            refresh: false,
+            start_page: 1,
+        },
+    )
+    .await
+    .unwrap();
+
+    let count: (i64,) = sqlx::query_as("SELECT COUNT(*)::bigint FROM kits")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(count.0, 3);
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../crates/gunpla-db/migrations")]
+async fn resume_skips_existing(pool: PgPool) -> sqlx::Result<()> {
+    let src = FakeSource::new();
+    let opts = CrawlOpts {
+        limit: Some(3),
+        refresh: false,
+        start_page: 1,
+    };
+    run(&src, &pool, opts.clone()).await.unwrap();
+    let first_detail_fetches = src.detail_fetches.load(Ordering::SeqCst);
+    assert_eq!(first_detail_fetches, 3);
+
+    src.detail_fetches.store(0, Ordering::SeqCst);
+    run(&src, &pool, opts).await.unwrap();
+    assert_eq!(src.detail_fetches.load(Ordering::SeqCst), 0);
+
+    assert!(kit_exists(&pool, 5751).await.unwrap());
+    Ok(())
+}
