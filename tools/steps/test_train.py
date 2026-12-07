@@ -247,3 +247,16 @@ def test_load_heldout_ids_includes_fixed_and_file():
         line = line.strip()
         if line:
             assert int(line) in ids
+
+def test_page_symlink_into_other_kit_rejected(tmp_path: Path):
+    pages = tmp_path / "pages"
+    (pages / "411").mkdir(parents=True)
+    (pages / "411" / "1.png").write_bytes(b"png")
+    (pages / "26").mkdir()
+    (pages / "26" / "1.png").symlink_to(pages / "411" / "1.png")
+    labels = tmp_path / "labels"
+    labels.mkdir()
+    (labels / "26.json").write_text(json.dumps([{"page_no": 1, "step_no": 1, "x": 0.1, "y": 0.1, "w": 0.2, "h": 0.2}]))
+    with pytest.raises(ValueError, match="resolves outside"):
+        build_dataset(labels, pages, tmp_path / "out", heldout={411})
+    assert not (tmp_path / "out").exists()

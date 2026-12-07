@@ -6,31 +6,13 @@
 
 from __future__ import annotations
 
+import math
 import sys
 from contextlib import contextmanager
 from pathlib import Path
-from tempfile import gettempdir
 
 _MODEL = None
 _MODEL_WEIGHTS: Path | None = None
-
-
-def _prepare_yolo_config_dir() -> bool:
-    import os
-
-    if os.environ.get("YOLO_CONFIG_DIR"):
-        return True
-    config = Path(gettempdir()) / "gunpla-yolo-config"
-    try:
-        config.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        print(
-            f"gunpla: could not create YOLO config directory {config}: {exc}",
-            file=sys.stderr,
-        )
-        return False
-    os.environ["YOLO_CONFIG_DIR"] = str(config)
-    return True
 
 
 @contextmanager
@@ -123,18 +105,23 @@ def _load_model(weights: Path):
     return _MODEL
 
 
-def model_panels(
-    image_path: Path, weights: Path, conf: float = 0.25
-) -> list[dict] | None:
-    """Return normalized panel boxes in reading order, or None if unavailable."""
+def model_available(weights: Path) -> bool:
+    """True when the weights exist and Ultralytics imports."""
     if not weights.is_file():
-        return None
+        return False
     try:
         with _stdout_to_stderr():
             from ultralytics import YOLO  # noqa: F401
     except ImportError:
-        return None
-    if not _prepare_yolo_config_dir():
+        return False
+    return True
+
+
+def model_panels(
+    image_path: Path, weights: Path, conf: float = 0.25
+) -> list[dict] | None:
+    """Return normalized panel boxes in reading order, or None if unavailable."""
+    if not model_available(weights):
         return None
 
     import cv2
@@ -162,6 +149,8 @@ def model_panels(
         for row in result.boxes:
             score = float(row.conf[0])
             x1, y1, x2, y2 = (float(v) for v in row.xyxy[0])
+            if not all(math.isfinite(v) for v in (score, x1, y1, x2, y2)):
+                continue
             x = max(0.0, min(1.0, x1 / width))
             y = max(0.0, min(1.0, y1 / height))
             x2n = max(0.0, min(1.0, x2 / width))

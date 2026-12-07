@@ -201,18 +201,26 @@ async fn process_kit(
         }
         image_paths.push(image_path);
     }
-    let outputs = match detector {
-        Detector::Cv => run_cv_detector(repo_root, &image_paths)?,
-        Detector::Claude => image_paths
-            .iter()
-            .map(|path| run_claude_detector(path))
-            .collect::<anyhow::Result<Vec<_>>>()?,
-    };
-
     let mut all_steps = Vec::new();
-    for (page, json) in pages.iter().zip(&outputs) {
-        let mut steps = parse_detector_output(json.trim(), kit.id, page.page_no, model)?;
+    let mut add_page = |page_no: i64, json: &str| -> anyhow::Result<()> {
+        let mut steps = parse_detector_output(json.trim(), kit.id, page_no, model)
+            .with_context(|| format!("kit {} page {page_no}", kit.id))?;
         all_steps.append(&mut steps);
+        Ok(())
+    };
+    match detector {
+        Detector::Cv => {
+            let outputs = run_cv_detector(repo_root, &image_paths)?;
+            for (page, json) in pages.iter().zip(&outputs) {
+                add_page(page.page_no, json)?;
+            }
+        }
+        // Parse each Claude answer before asking about the next page.
+        Detector::Claude => {
+            for (page, path) in pages.iter().zip(&image_paths) {
+                add_page(page.page_no, &run_claude_detector(path)?)?;
+            }
+        }
     }
 
     replace_steps(pool, kit.id, &all_steps).await?;

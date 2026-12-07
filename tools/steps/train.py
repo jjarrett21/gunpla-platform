@@ -167,6 +167,12 @@ def build_dataset(
         if not page_numbers:
             raise ValueError(f"no pages found for kit {kit_id} under {pages_root}")
 
+        kit_dir = pages_root.resolve() / str(kit_id)
+        for page_no in page_numbers:
+            src = (pages_root / str(kit_id) / f"{page_no}.png").resolve()
+            if src.parent != kit_dir:
+                raise ValueError(f"kit {kit_id} page {page_no} resolves outside {kit_dir}: {src}")
+
         for page_no, rows in list(by_page.items()):
             by_page[page_no] = [
                 _validate_and_clamp_box(row, kit_id=kit_id, page_no=page_no)

@@ -35,4 +35,6 @@ Held-out results (`eval.py`, 7 kits, 412 panels, IoU ≥ 0.5):
 
 `eval.py` times one CLI call per page, so its s/page includes model startup each time. The scraper passes all of a kit's pages to one `detect_steps.py` call (one JSON line per page), which measured 0.86 s/page on a 26-page kit.
 
+`detect_steps.py` lists `ultralytics` in its inline dependencies, so `uv` must be able to resolve it (cached or online) even for a CV-only run. Hosts without it fall back to CV only when the import fails inside Python.
+
 **License:** Ultralytics is AGPL-3.0. That is fine for this offline tool whose output is JSON. If the model ever ships inside a public service, revisit and switch to RT-DETR via HF transformers (Apache-2.0).

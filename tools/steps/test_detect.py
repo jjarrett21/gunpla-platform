@@ -187,36 +187,6 @@ def test_missing_weights_falls_back(tmp_path: Path):
     assert run_detect(directory / "3.png", env=cold_first) == golden["page3"]
 
 
-def test_yolo_config_path_collision_falls_back_to_cv(tmp_path: Path):
-    directory = ROOT / "data/pages/67"
-    weights = resolve_weights_for_tests()
-    if weights is None:
-        pytest.skip("no panel weights available")
-    if not (directory / "2.png").is_file():
-        pytest.skip(f"missing {directory / '2.png'}")
-    if not FIXTURE_CV_67.is_file():
-        pytest.skip(f"missing {FIXTURE_CV_67}")
-    golden = json.loads(FIXTURE_CV_67.read_text())
-    temp_home = tmp_path / "tmpdir"
-    temp_home.mkdir()
-    (temp_home / "gunpla-yolo-config").write_text("not a directory")
-    env = {k: v for k, v in os.environ.items() if k != "YOLO_CONFIG_DIR"}
-    env["GUNPLA_PANEL_WEIGHTS"] = str(weights)
-    env["TMPDIR"] = str(temp_home)
-    result = subprocess.run(
-        ["uv", "run", str(DETECT), str(directory / "2.png")],
-        cwd=ROOT,
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=120,
-        env=env,
-    )
-    assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout) == golden["page2"]
-    assert "could not create YOLO config directory" in result.stderr
-
-
 def test_yolo_import_failure_falls_back_to_cv(tmp_path: Path):
     directory = ROOT / "data/pages/67"
     weights = resolve_weights_for_tests()
@@ -262,7 +232,7 @@ def test_detect_imports_on_read_only_source(tmp_path: Path):
     shutil.copytree(
         ROOT / "tools/steps",
         read_only,
-        ignore=shutil.ignore_patterns("__pycache__", ".yolo_config", "fixtures"),
+        ignore=shutil.ignore_patterns("__pycache__", "fixtures"),
     )
     for path in sorted(read_only.rglob("*"), reverse=True):
         if path.is_dir():

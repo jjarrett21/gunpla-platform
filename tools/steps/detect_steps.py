@@ -18,7 +18,7 @@ import numpy as np
 import pytesseract
 from PIL import Image
 
-from yolo_panels import model_panels
+from yolo_panels import model_available, model_panels
 
 STEPS_DIR = Path(__file__).resolve().parent
 DEFAULT_PANEL_WEIGHTS = STEPS_DIR / "models" / "panel-yolo11s.pt"
@@ -925,8 +925,10 @@ def find_panels_with_model(page: Path) -> list[dict]:
 
 def detector_version_material(page_parent: Path) -> bytes:
     material = Path(__file__).read_bytes() + os.fsencode(page_parent)
+    material += (STEPS_DIR / "yolo_panels.py").read_bytes()
     weights = panel_weights_path()
-    if weights.is_file():
+    # Key on the detector that will actually run, so CV and YOLO prefixes never mix.
+    if model_available(weights):
         stat = weights.stat()
         material += (
             f"{weights.resolve()}:{stat.st_size}:{stat.st_mtime_ns}".encode()
