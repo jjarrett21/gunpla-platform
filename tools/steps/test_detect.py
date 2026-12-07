@@ -1,26 +1,32 @@
 """Exercise the CLI used by the scraper."""
 
 import json
+import os
 import struct
 import subprocess
 import zlib
 from pathlib import Path
 
 import pytest
-from eval import match_panels
+from eval import intersection_over_union, match_panels
 
 ROOT = Path(__file__).resolve().parents[2]
 DETECT = ROOT / "tools/steps/detect_steps.py"
+MAIN_WEIGHTS = Path(
+    "/Users/jamesjarrett/projects/gunpla-platform/tools/steps/models/panel-yolo11n.pt"
+)
 
 
-def run_detect(image: Path) -> list[dict]:
+def run_detect(image: Path, *, env: dict[str, str] | None = None) -> list[dict]:
+    merged = {**os.environ, **(env or {})}
     result = subprocess.run(
         ["uv", "run", str(DETECT), str(image)],
         cwd=ROOT,
         check=False,
         capture_output=True,
         text=True,
-        timeout=15,
+        timeout=120 if env and "GUNPLA_PANEL_WEIGHTS" in env else 60,
+        env=merged,
     )
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout)
@@ -97,3 +103,52 @@ def test_panel_matching_uses_iou_and_credits_duplicates_once():
     tiny = {**label, "x": 0.1, "y": 0.1, "w": 0.1, "h": 0.1}
     assert match_panels([label], [tiny]) == {}
     assert len(match_panels([label], [hit, hit])) == 1
+
+
+def test_missing_weights_falls_back():
+    image = ROOT / "data/pages/67/2.png"
+    if not image.is_file():
+        pytest.skip(f"missing {image}")
+    blocked = {"GUNPLA_PANEL_WEIGHTS": "/nonexistent/panel-yolo11n.pt"}
+    forced = run_detect(image, env=blocked)
+    raw = json.loads(
+        subprocess.check_output(
+            [
+                "uv",
+                "run",
+                "python",
+                "-c",
+                (
+                    "import json, sys; sys.path.insert(0, 'tools/steps'); "
+                    "from detect_steps import find_panels; "
+                    f"print(json.dumps(find_panels({str(image)!r})))"
+                ),
+            ],
+            cwd=ROOT,
+            text=True,
+        )
+    )
+    assert len(forced) == len(raw)
+    for detected, cv in zip(forced, raw):
+        for key in ("x", "y", "w", "h", "confidence"):
+            assert detected[key] == pytest.approx(cv[key])
+
+
+def test_model_boxes_valid():
+    if not MAIN_WEIGHTS.is_file():
+        pytest.skip(f"missing weights {MAIN_WEIGHTS}")
+    image = ROOT / "data/pages/67/2.png"
+    if not image.is_file():
+        pytest.skip(f"missing {image}")
+    steps = run_detect(
+        image,
+        env={"GUNPLA_PANEL_WEIGHTS": str(MAIN_WEIGHTS)},
+    )
+    for step in steps:
+        assert 0 <= step["x"]
+        assert 0 <= step["y"]
+        assert step["x"] + step["w"] <= 1
+        assert step["y"] + step["h"] <= 1
+    for left, a in enumerate(steps):
+        for b in steps[left + 1 :]:
+            assert intersection_over_union(a, b) <= 0.7

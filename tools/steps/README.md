@@ -11,3 +11,17 @@ uv run --with pytest pytest tools/steps -q
 The evaluator pairs labels and detections one-to-one by box IoU ≥ 0.5. Label IDs are ignored for scoring. All rendered pages count toward timing, including pages with zero labels. Timing includes CLI startup and reflects the scraper's sequential page calls.
 
 Tuning uses the original labels for 4921, 5019, and 5545 plus visually annotated panels for 67 and 69. The original labels retain their numbered foldout bounds. The held-out labels for PG Exia (1059), RG 00 Qan[T] Full Saber (2678), and ENTRY GRADE RX-78-2 Gundam (977) were recorded from the rendered pages before the detector changed. The new label IDs are annotation indices. Boxes follow the visible action cells, including weapon and display-base attachment. Inset callouts, reference images, part lists, decal and paint guides, warnings, and ads are excluded. Faint or open dividers make some panel boundaries approximate.
+
+## Trained YOLO detector
+
+When `tools/steps/models/panel-yolo11n.pt` exists (or the path in `GUNPLA_PANEL_WEIGHTS`), `detect_steps.py` uses the model for panel boxes and falls back to the CV pipeline otherwise. Model `confidence` scores pass through unchanged; printed step numbers still come from badge OCR and corner text when needed.
+
+Train or refresh weights:
+
+```sh
+uv run tools/steps/train.py
+```
+
+`train.py` exports labeled pages from `tools/steps/labels/train/` into `data/yolo/`, trains YOLO11n at `imgsz=1024` with `batch=8`, `epochs=100`, `device=mps`, and `patience=20`, and copies `best.pt` to `tools/steps/models/panel-yolo11n.pt`. Use `--export-only` to build the dataset without training. Kits listed in `tools/steps/kits/heldout.txt` are excluded from training and validation export.
+
+**License:** Ultralytics is AGPL-3.0. That is fine for this offline tool whose output is JSON. If the model ever ships inside a public service, revisit and switch to RT-DETR via HF transformers (Apache-2.0).
