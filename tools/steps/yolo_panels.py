@@ -112,7 +112,7 @@ def model_available(weights: Path) -> bool:
     try:
         with _stdout_to_stderr():
             from ultralytics import YOLO  # noqa: F401
-    except ImportError:
+    except (ImportError, OSError):  # OSError: a native library failed to load
         return False
     return True
 
