@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import random
 import shutil
 import sys
@@ -17,6 +18,7 @@ from pathlib import Path
 STEPS = Path(__file__).resolve().parent
 
 FIXED_HELDOUT_IDS = {1059, 2678, 977}
+EDGE_EPS = 0.002
 
 
 def repo_root() -> Path:
@@ -43,13 +45,59 @@ def to_yolo(row: dict) -> str:
     return f"0 {cx:.6f} {cy:.6f} {row['w']:.6f} {row['h']:.6f}"
 
 
-def load_heldout_ids(path: Path) -> set[int]:
+def _validate_and_clamp_box(row: dict, *, kit_id: int, page_no: int) -> dict:
+    try:
+        x = float(row["x"])
+        y = float(row["y"])
+        w = float(row["w"])
+        h = float(row["h"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(
+            f"kit {kit_id} page {page_no} invalid box {row!r}: {exc}"
+        ) from exc
+    for name, value in (("x", x), ("y", y), ("w", w), ("h", h)):
+        if not math.isfinite(value):
+            raise ValueError(
+                f"kit {kit_id} page {page_no} invalid box {row!r}: non-finite {name}"
+            )
+    if w <= 0 or h <= 0:
+        raise ValueError(
+            f"kit {kit_id} page {page_no} invalid box {row!r}: "
+            f"non-positive width or height"
+        )
+    x2 = x + w
+    y2 = y + h
+    if (
+        x < -EDGE_EPS
+        or y < -EDGE_EPS
+        or x2 > 1 + EDGE_EPS
+        or y2 > 1 + EDGE_EPS
+    ):
+        raise ValueError(
+            f"kit {kit_id} page {page_no} invalid box {row!r}: outside page bounds"
+        )
+    x = max(0.0, x)
+    y = max(0.0, y)
+    x2 = min(1.0, x2)
+    y2 = min(1.0, y2)
+    w = x2 - x
+    h = y2 - y
+    if w <= 0 or h <= 0:
+        raise ValueError(
+            f"kit {kit_id} page {page_no} invalid box {row!r}: collapsed after clamp"
+        )
+    return {**row, "x": x, "y": y, "w": w, "h": h}
+
+
+def load_heldout_ids(path: Path | None = None) -> set[int]:
+    path = path or HELDOUT_FILE
+    if not path.is_file():
+        raise ValueError(f"held-out kit list missing: {path}")
     ids = set(FIXED_HELDOUT_IDS)
-    if path.is_file():
-        for line in path.read_text().splitlines():
-            line = line.strip()
-            if line and not line.startswith("#"):
-                ids.add(int(line))
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            ids.add(int(line))
     return ids
 
 
@@ -94,16 +142,9 @@ def build_dataset(
     for kit in train_kits:
         split_for[kit] = "train"
 
-    for sub in ("images/train", "images/val", "labels/train", "labels/val"):
-        target = out / sub
-        if target.exists():
-            for child in target.iterdir():
-                child.unlink()
-        target.mkdir(parents=True, exist_ok=True)
-
+    kits: list[tuple[int, dict[int, list[dict]], list[int]]] = []
     for file in label_files:
         kit_id = int(file.stem)
-        split = split_for[kit_id]
         by_page: dict[int, list[dict]] = defaultdict(list)
         for row in json.loads(file.read_text()):
             by_page[int(row["page_no"])].append(row)
@@ -112,6 +153,30 @@ def build_dataset(
         if not page_numbers:
             raise ValueError(f"no pages found for kit {kit_id} under {pages_root}")
 
+        rendered = set(page_numbers)
+        missing = sorted(page for page in by_page if page not in rendered)
+        if missing:
+            raise ValueError(
+                f"kit {kit_id} missing renders for annotated pages: {missing}"
+            )
+
+        for page_no, rows in list(by_page.items()):
+            by_page[page_no] = [
+                _validate_and_clamp_box(row, kit_id=kit_id, page_no=page_no)
+                for row in rows
+            ]
+
+        kits.append((kit_id, by_page, page_numbers))
+
+    for sub in ("images/train", "images/val", "labels/train", "labels/val"):
+        target = out / sub
+        if target.exists():
+            for child in target.iterdir():
+                child.unlink()
+        target.mkdir(parents=True, exist_ok=True)
+
+    for kit_id, by_page, page_numbers in kits:
+        split = split_for[kit_id]
         for page_no in page_numbers:
             src = (pages_root / str(kit_id) / f"{page_no}.png").resolve()
             if not src.is_file():
@@ -195,12 +260,6 @@ def main(argv: list[str] | None = None) -> int:
         default=DEFAULT_YOLO_OUT,
         help=f"YOLO dataset output directory (default: {DEFAULT_YOLO_OUT})",
     )
-    parser.add_argument(
-        "--heldout-file",
-        type=Path,
-        default=HELDOUT_FILE,
-        help=f"extra held-out kit ids, one per line (default: {HELDOUT_FILE})",
-    )
     parser.add_argument("--epochs", type=int, default=100)
     parser.add_argument("--device", default="mps")
     parser.add_argument(
@@ -223,7 +282,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    heldout = load_heldout_ids(args.heldout_file)
+    heldout = load_heldout_ids()
     splits = build_dataset(
         args.labels_dir, args.pages_root, args.out, heldout=heldout
     )
