@@ -33,4 +33,6 @@ Held-out results (`eval.py`, 7 kits, 412 panels, IoU ≥ 0.5):
 | CV pipeline | 0.655 | 0.616 | 1.3 |
 | YOLO11s, shipped weights | 0.985 | 0.896 | 2.9 |
 
+`eval.py` times one CLI call per page, so its s/page includes model startup each time. The scraper passes all of a kit's pages to one `detect_steps.py` call (one JSON line per page), which measured 0.86 s/page on a 26-page kit.
+
 **License:** Ultralytics is AGPL-3.0. That is fine for this offline tool whose output is JSON. If the model ever ships inside a public service, revisit and switch to RT-DETR via HF transformers (Apache-2.0).

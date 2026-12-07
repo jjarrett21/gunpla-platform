@@ -995,11 +995,13 @@ def detect_steps(image_path: str | Path) -> list[dict]:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("page")
+    # Several pages in one call print one JSON line each, so the model loads once per kit.
+    parser.add_argument("pages", nargs="+")
     args = parser.parse_args()
     cv2.setNumThreads(1)
     try:
-        print(json.dumps(detect_steps(args.page)))
+        for page in args.pages:
+            print(json.dumps(detect_steps(page)), flush=True)
     except ValueError as exc:
         parser.exit(1, f"{exc}\n")
 

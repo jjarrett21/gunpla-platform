@@ -356,3 +356,14 @@ def test_cli_stdout_is_pure_json(tmp_path: Path):
     payload = json.loads(result.stdout.decode())
     assert isinstance(payload, list)
     assert len(payload) > 0
+
+def test_multiple_pages_print_one_json_line_each():
+    pages = [ROOT / f"data/pages/67/{n}.png" for n in (1, 2, 3)]
+    if not all(p.is_file() for p in pages):
+        pytest.skip("missing rendered pages for kit 67")
+    single = [run_detect(p) for p in pages]
+    result = subprocess.run(
+        ["uv", "run", str(DETECT), *map(str, pages)],
+        cwd=ROOT, check=True, capture_output=True, text=True, timeout=180,
+    )
+    assert [json.loads(line) for line in result.stdout.splitlines()] == single
