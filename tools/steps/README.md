@@ -3,7 +3,7 @@ Install Tesseract with `brew install tesseract`. Run `uv run tools/steps/detect_
 Download manuals sequentially from Bandai into `data/pdfs` with user agent `gunpla-platform-crawler/0.1 (personal project)`. Render with `pdftoppm -r 150 -png` into `data/pages/<kit-id>/` and rename each PNG to its 1-based page number without zero padding.
 
 ```sh
-uv run tools/steps/eval.py tools/steps/labels data/pages
+uv run tools/steps/eval.py tools/steps/labels/train data/pages
 uv run tools/steps/eval.py tools/steps/labels/held-out data/pages
 uv run --with pytest pytest tools/steps -q
 ```

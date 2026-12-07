@@ -78,7 +78,7 @@ def test_unnumbered_panels_continue_across_pages():
     directory = ROOT / "data/pages/67"
     if not all((directory / f"{n}.png").is_file() for n in (1, 2, 3)):
         pytest.skip(f"missing rendered pages in {directory}")
-    labels = json.loads((ROOT / "tools/steps/labels/67.json").read_text())
+    labels = json.loads((ROOT / "tools/steps/labels/train/67.json").read_text())
     assert run_detect(directory / "1.png") == []
     offset = 0
     for page in (2, 3):
