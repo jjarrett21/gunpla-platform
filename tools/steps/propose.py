@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.12"
-# dependencies = []
+# dependencies = ["opencv-python-headless", "pytesseract", "numpy"]
 # ///
 """Run the CV detector over manual pages and write label-format proposals."""
 
@@ -9,7 +9,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import subprocess
 import sys
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -28,7 +27,6 @@ def repo_root() -> Path:
 
 
 ROOT = repo_root()
-DETECT = ROOT / "tools/steps/detect_steps.py"
 
 if str(STEPS) not in sys.path:
     sys.path.insert(0, str(STEPS))
@@ -38,28 +36,22 @@ def _max_workers() -> int:
     return max(1, (os.cpu_count() or 2) - 2)
 
 
-def run_detect(image: Path) -> list[dict]:
-    """Invoke detect_steps the same way tools/steps/test_detect.py does."""
-    result = subprocess.run(
-        ["uv", "run", str(DETECT), str(image)],
-        cwd=ROOT,
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=600,
-    )
-    if result.returncode != 0:
-        raise RuntimeError(result.stderr or f"detect failed for {image}")
-    return json.loads(result.stdout)
+def _worker_init() -> None:
+    os.environ.setdefault("OMP_THREAD_LIMIT", "1")
+    import cv2
+
+    cv2.setNumThreads(1)
 
 
 def propose_kit(pages_dir: Path) -> list[dict]:
-    """Detect panels on every page; rows are sorted by page then step."""
+    """Detect panels on every page; rows are sorted by page."""
+    from detect_steps import detect_steps
+
     pages = sorted(pages_dir.glob("*.png"), key=lambda path: int(path.stem))
     rows: list[dict] = []
     for page in pages:
         page_no = int(page.stem)
-        for step in run_detect(page):
+        for step in detect_steps(page):
             rows.append(
                 {
                     "page_no": page_no,
@@ -85,6 +77,7 @@ def _write_kit(kit_id: str) -> tuple[str, int]:
 
 
 def main(argv: list[str] | None = None) -> None:
+    _worker_init()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("kit_ids", nargs="+", help="manual kit id(s)")
     args = parser.parse_args(argv)
@@ -93,7 +86,9 @@ def main(argv: list[str] | None = None) -> None:
         kit_id, count = _write_kit(kit_ids[0])
         print(f"{kit_id}: {count} proposals", flush=True)
         return
-    with ProcessPoolExecutor(max_workers=_max_workers()) as pool:
+    with ProcessPoolExecutor(
+        max_workers=_max_workers(), initializer=_worker_init
+    ) as pool:
         for kit_id, count in pool.map(_write_kit, kit_ids):
             print(f"{kit_id}: {count} proposals", flush=True)
 

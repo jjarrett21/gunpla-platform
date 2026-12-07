@@ -49,6 +49,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("out_dir", type=Path)
     args = parser.parse_args(argv)
 
+    if not args.pages_dir.is_dir():
+        parser.exit(1, f"pages directory not found: {args.pages_dir}\n")
+
     by_page: dict[int, list[dict]] = defaultdict(list)
     for row in json.loads(args.labels_json.read_text()):
         by_page[int(row["page_no"])].append(row)
@@ -56,7 +59,7 @@ def main(argv: list[str] | None = None) -> None:
     pages = sorted(args.pages_dir.glob("*.png"), key=lambda path: int(path.stem))
     for page in pages:
         page_no = int(page.stem)
-        draw(page, by_page.get(page_no, []), args.out_dir / page.name)
+        draw(page, by_page.get(page_no, []), args.out_dir / f"{page_no}.png")
 
 
 if __name__ == "__main__":
