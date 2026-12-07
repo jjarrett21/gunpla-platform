@@ -15,14 +15,22 @@ _MODEL = None
 _MODEL_WEIGHTS: Path | None = None
 
 
-def ensure_yolo_config_dir() -> None:
+def _prepare_yolo_config_dir() -> bool:
     import os
 
     if os.environ.get("YOLO_CONFIG_DIR"):
-        return
+        return True
     config = Path(gettempdir()) / "gunpla-yolo-config"
-    config.mkdir(parents=True, exist_ok=True)
+    try:
+        config.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        print(
+            f"gunpla: could not create YOLO config directory {config}: {exc}",
+            file=sys.stderr,
+        )
+        return False
     os.environ["YOLO_CONFIG_DIR"] = str(config)
+    return True
 
 
 @contextmanager
@@ -121,11 +129,12 @@ def model_panels(
     """Return normalized panel boxes in reading order, or None if unavailable."""
     if not weights.is_file():
         return None
-    ensure_yolo_config_dir()
     try:
         with _stdout_to_stderr():
             from ultralytics import YOLO  # noqa: F401
     except ImportError:
+        return None
+    if not _prepare_yolo_config_dir():
         return None
 
     import cv2
