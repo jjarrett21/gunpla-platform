@@ -43,3 +43,8 @@ tools/steps/.yolo_config/
 
 # Rust
 target/
+
+__pycache__/
+tools/steps/runs*/
+/yolo11*.pt
+tools/steps/yolo11*.pt
