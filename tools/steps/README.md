@@ -5,7 +5,7 @@ Download manuals sequentially from Bandai into `data/pdfs` with user agent `gunp
 ```sh
 uv run tools/steps/eval.py tools/steps/labels/train data/pages
 uv run tools/steps/eval.py tools/steps/labels/held-out data/pages
-uv run --with pytest pytest tools/steps -q
+uv run --with pytest --with opencv-python-headless --with pytesseract --with numpy pytest tools/steps -q
 ```
 
 The evaluator pairs labels and detections one-to-one by box IoU ≥ 0.5. Label IDs are ignored for scoring. All rendered pages count toward timing, including pages with zero labels. Timing includes CLI startup and reflects the scraper's sequential page calls.

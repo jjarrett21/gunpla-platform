@@ -22,11 +22,29 @@ from yolo_panels import model_panels
 
 STEPS_DIR = Path(__file__).resolve().parent
 DEFAULT_PANEL_WEIGHTS = STEPS_DIR / "models" / "panel-yolo11n.pt"
+DEFAULT_YOLO_CONFIG = STEPS_DIR / ".yolo_config"
+
+
+def ensure_yolo_config_dir() -> None:
+    os.environ.setdefault("YOLO_CONFIG_DIR", str(DEFAULT_YOLO_CONFIG))
+    DEFAULT_YOLO_CONFIG.mkdir(parents=True, exist_ok=True)
+
+
+ensure_yolo_config_dir()
+MAIN_CHECKOUT_PANEL_WEIGHTS = Path(
+    "/Users/jamesjarrett/projects/gunpla-platform/tools/steps/models/panel-yolo11n.pt"
+)
 
 
 def panel_weights_path() -> Path:
     override = os.environ.get("GUNPLA_PANEL_WEIGHTS")
-    return Path(override) if override else DEFAULT_PANEL_WEIGHTS
+    if override:
+        return Path(override)
+    if DEFAULT_PANEL_WEIGHTS.is_file():
+        return DEFAULT_PANEL_WEIGHTS
+    if MAIN_CHECKOUT_PANEL_WEIGHTS.is_file():
+        return MAIN_CHECKOUT_PANEL_WEIGHTS
+    return DEFAULT_PANEL_WEIGHTS
 
 
 @dataclass(frozen=True)
@@ -886,29 +904,34 @@ def cv_numbered_refs(local) -> list[dict]:
 
 
 def transfer_step_numbers(model_boxes: list[dict], cv_refs: list[dict]) -> None:
-    for box in model_boxes:
-        if "step_no" in box:
-            continue
-        best_no = None
-        best_iou = -1.0
+    candidates: list[tuple[float, int, int]] = []
+    for index, box in enumerate(model_boxes):
         for ref in cv_refs:
             iou = box_iou(box, ref)
-            if iou >= 0.5 and iou > best_iou:
-                best_iou = iou
-                best_no = ref["step_no"]
-        if best_no is not None:
-            box["step_no"] = best_no
+            if iou >= 0.5:
+                candidates.append((iou, index, ref["step_no"]))
+    candidates.sort(reverse=True)
+    used_boxes: set[int] = set()
+    used_numbers: set[int] = set()
+    for iou, index, step_no in candidates:
+        if index in used_boxes or step_no in used_numbers:
+            continue
+        model_boxes[index]["step_no"] = step_no
+        used_boxes.add(index)
+        used_numbers.add(step_no)
 
 
 def find_panels_with_model(page: Path) -> list[dict]:
+    ensure_yolo_config_dir()
     weights = panel_weights_path()
-    model_boxes = model_panels(page, weights) if weights.is_file() else None
-    if model_boxes is None:
-        return find_panels(page)
     _, local = _scaled_gray(page)
     if local is None:
         return []
     cv_refs = cv_numbered_refs(local)
+    model_boxes = model_panels(page, weights) if weights.is_file() else None
+    if model_boxes is None:
+        return find_panels(page)
+    # Zero model boxes is valid (covers, parts lists); do not fall back to CV.
     transfer_step_numbers(model_boxes, cv_refs)
     if any("step_no" not in box for box in model_boxes):
         read_corner_numbers(page_text(local), model_boxes)

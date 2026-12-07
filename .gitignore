@@ -39,6 +39,7 @@ yarn-error.log*
 
 # local pipeline data
 data/
+tools/steps/.yolo_config/
 
 # Rust
 target/
