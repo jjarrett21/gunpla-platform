@@ -9,19 +9,40 @@ from __future__ import annotations
 import sys
 from contextlib import contextmanager
 from pathlib import Path
+from tempfile import gettempdir
 
 _MODEL = None
 _MODEL_WEIGHTS: Path | None = None
 
 
+def ensure_yolo_config_dir() -> None:
+    import os
+
+    if os.environ.get("YOLO_CONFIG_DIR"):
+        return
+    config = Path(gettempdir()) / "gunpla-yolo-config"
+    config.mkdir(parents=True, exist_ok=True)
+    os.environ["YOLO_CONFIG_DIR"] = str(config)
+
+
 @contextmanager
 def _stdout_to_stderr():
     """Ultralytics may print to stdout on import; the scraper expects pure JSON."""
+    import io
     import os
 
-    stdout_fd = sys.stdout.fileno()
-    saved_fd = os.dup(stdout_fd)
     prior = sys.stdout
+    try:
+        stdout_fd = sys.stdout.fileno()
+    except (AttributeError, io.UnsupportedOperation, ValueError):
+        sys.stdout = sys.stderr
+        try:
+            yield
+        finally:
+            sys.stdout = prior
+        return
+
+    saved_fd = os.dup(stdout_fd)
     try:
         os.dup2(sys.stderr.fileno(), stdout_fd)
         sys.stdout = sys.stderr
@@ -100,6 +121,7 @@ def model_panels(
     """Return normalized panel boxes in reading order, or None if unavailable."""
     if not weights.is_file():
         return None
+    ensure_yolo_config_dir()
     try:
         with _stdout_to_stderr():
             from ultralytics import YOLO  # noqa: F401

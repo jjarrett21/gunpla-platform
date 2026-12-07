@@ -22,28 +22,12 @@ from yolo_panels import model_panels
 
 STEPS_DIR = Path(__file__).resolve().parent
 DEFAULT_PANEL_WEIGHTS = STEPS_DIR / "models" / "panel-yolo11n.pt"
-DEFAULT_YOLO_CONFIG = STEPS_DIR / ".yolo_config"
-
-
-def ensure_yolo_config_dir() -> None:
-    os.environ.setdefault("YOLO_CONFIG_DIR", str(DEFAULT_YOLO_CONFIG))
-    DEFAULT_YOLO_CONFIG.mkdir(parents=True, exist_ok=True)
-
-
-ensure_yolo_config_dir()
-MAIN_CHECKOUT_PANEL_WEIGHTS = Path(
-    "/Users/jamesjarrett/projects/gunpla-platform/tools/steps/models/panel-yolo11n.pt"
-)
 
 
 def panel_weights_path() -> Path:
     override = os.environ.get("GUNPLA_PANEL_WEIGHTS")
     if override:
         return Path(override)
-    if DEFAULT_PANEL_WEIGHTS.is_file():
-        return DEFAULT_PANEL_WEIGHTS
-    if MAIN_CHECKOUT_PANEL_WEIGHTS.is_file():
-        return MAIN_CHECKOUT_PANEL_WEIGHTS
     return DEFAULT_PANEL_WEIGHTS
 
 
@@ -922,13 +906,14 @@ def transfer_step_numbers(model_boxes: list[dict], cv_refs: list[dict]) -> None:
 
 
 def find_panels_with_model(page: Path) -> list[dict]:
-    ensure_yolo_config_dir()
     weights = panel_weights_path()
+    if not weights.is_file():
+        return find_panels(page)
     _, local = _scaled_gray(page)
     if local is None:
         return []
     cv_refs = cv_numbered_refs(local)
-    model_boxes = model_panels(page, weights) if weights.is_file() else None
+    model_boxes = model_panels(page, weights)
     if model_boxes is None:
         return find_panels(page)
     # Zero model boxes is valid (covers, parts lists); do not fall back to CV.

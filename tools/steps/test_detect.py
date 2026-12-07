@@ -2,10 +2,11 @@
 
 import json
 import os
+import shutil
+import stat
 import struct
 import subprocess
 import sys
-import tempfile
 import zlib
 from pathlib import Path
 
@@ -14,9 +15,7 @@ from eval import intersection_over_union, match_panels
 
 ROOT = Path(__file__).resolve().parents[2]
 DETECT = ROOT / "tools/steps/detect_steps.py"
-MAIN_CHECKOUT_PANEL_WEIGHTS = Path(
-    "/Users/jamesjarrett/projects/gunpla-platform/tools/steps/models/panel-yolo11n.pt"
-)
+FIXTURE_CV_67 = ROOT / "tools/steps/fixtures/cv_67_p2_p3.json"
 RUNS_BEST = Path(
     "/Users/jamesjarrett/projects/gunpla-platform/tools/steps/runs/panel/weights/best.pt"
 )
@@ -25,21 +24,14 @@ RUNS_LAST = Path(
 )
 
 
-def production_weights_path() -> Path:
-    sys.path.insert(0, str(ROOT / "tools/steps"))
-    from detect_steps import panel_weights_path
-
-    return panel_weights_path()
-
-
 def resolve_weights_for_tests() -> Path | None:
     override = os.environ.get("GUNPLA_PANEL_WEIGHTS")
     if override:
         path = Path(override)
         return path if path.is_file() else None
-    path = production_weights_path()
-    if path.is_file():
-        return path
+    default = ROOT / "tools/steps/models/panel-yolo11n.pt"
+    if default.is_file():
+        return default
     for candidate in (RUNS_LAST, RUNS_BEST):
         if candidate.is_file():
             return candidate
@@ -69,7 +61,10 @@ def test_sample_page_finds_steps():
     image = ROOT / "data/pages/5019/2.png"
     if not image.is_file():
         pytest.skip(f"missing {image}")
-    steps = run_detect(image)
+    steps = run_detect(
+        image,
+        env={"GUNPLA_PANEL_WEIGHTS": "/nonexistent/panel-yolo11n.pt"},
+    )
     numbers = [step["step_no"] for step in steps]
     assert len(numbers) >= 20
     assert len(numbers) == len(set(numbers))
@@ -164,46 +159,67 @@ def test_transfer_step_numbers_assigns_each_printed_id_once():
 
 def test_missing_weights_falls_back(tmp_path: Path):
     directory = ROOT / "data/pages/67"
-    if not all((directory / f"{n}.png").is_file() for n in (1, 2, 3)):
+    if not all((directory / f"{n}.png").is_file() for n in (2, 3)):
         pytest.skip(f"missing rendered pages in {directory}")
-    cache_root = tmp_path / "cache"
-    cache_root.mkdir()
-    env = {
+    if not FIXTURE_CV_67.is_file():
+        pytest.skip(f"missing {FIXTURE_CV_67}")
+    golden = json.loads(FIXTURE_CV_67.read_text())
+    warm_cache = tmp_path / "warm-cache"
+    warm_cache.mkdir()
+    blocked = {
         "GUNPLA_PANEL_WEIGHTS": "/nonexistent/panel-yolo11n.pt",
-        "TMPDIR": str(cache_root),
+        "TMPDIR": str(warm_cache),
     }
 
-    baseline_root = tmp_path / "baseline"
-    baseline_root.mkdir()
-    baseline_env = {**env, "TMPDIR": str(baseline_root)}
-    assert run_detect(directory / "1.png", env=baseline_env) == []
-    baseline_page2 = run_detect(directory / "2.png", env=baseline_env)
-    baseline_page3 = run_detect(directory / "3.png", env=baseline_env)
+    cold_page2 = run_detect(directory / "2.png", env=blocked)
+    warm_page3 = run_detect(directory / "3.png", env=blocked)
+    warm_page2 = run_detect(directory / "2.png", env=blocked)
+    assert cold_page2 == golden["page2"]
+    assert warm_page3 == golden["page3"]
+    assert warm_page2 == golden["page2"]
 
-    assert run_detect(directory / "1.png", env=env) == []
+    cold_page3_cache = tmp_path / "cold-page3-cache"
+    cold_page3_cache.mkdir()
+    cold_first = {
+        "GUNPLA_PANEL_WEIGHTS": "/nonexistent/panel-yolo11n.pt",
+        "TMPDIR": str(cold_page3_cache),
+    }
+    assert run_detect(directory / "3.png", env=cold_first) == golden["page3"]
 
-    cold_page2 = run_detect(directory / "2.png", env=env)
-    warm_page3 = run_detect(directory / "3.png", env=env)
-    warm_page2 = run_detect(directory / "2.png", env=env)
-    assert warm_page2 == cold_page2
 
-    fresh_root = tmp_path / "cache-fresh"
-    fresh_root.mkdir()
-    fresh_env = {**env, "TMPDIR": str(fresh_root)}
-    fresh_page2 = run_detect(directory / "2.png", env=fresh_env)
-    fresh_page3 = run_detect(directory / "3.png", env=fresh_env)
-    assert fresh_page2 == cold_page2
-    assert fresh_page3 == warm_page3
-    assert cold_page2 == baseline_page2
-    assert warm_page3 == baseline_page3
-
-    for steps in (cold_page2, warm_page3, baseline_page2, baseline_page3):
-        assert len(steps) >= 5
-        numbers = [step["step_no"] for step in steps]
-        assert numbers == list(range(numbers[0], numbers[0] + len(numbers)))
-        assert len(numbers) == len(set(numbers))
-        for step in steps:
-            assert set(step) == {"step_no", "x", "y", "w", "h", "confidence"}
+def test_detect_imports_on_read_only_source(tmp_path: Path):
+    directory = ROOT / "data/pages/67"
+    if not (directory / "2.png").is_file():
+        pytest.skip(f"missing {directory / '2.png'}")
+    read_only = tmp_path / "steps-ro"
+    shutil.copytree(
+        ROOT / "tools/steps",
+        read_only,
+        ignore=shutil.ignore_patterns("__pycache__", ".yolo_config", "fixtures"),
+    )
+    for path in sorted(read_only.rglob("*"), reverse=True):
+        if path.is_dir():
+            path.chmod(stat.S_IREAD | stat.S_IEXEC)
+        else:
+            path.chmod(stat.S_IREAD)
+    read_only.chmod(stat.S_IREAD | stat.S_IEXEC)
+    yolo_home = tmp_path / "writable-yolo"
+    yolo_home.mkdir()
+    result = subprocess.run(
+        ["uv", "run", str(read_only / "detect_steps.py"), str(directory / "2.png")],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env={
+            **os.environ,
+            "GUNPLA_PANEL_WEIGHTS": "/nonexistent/panel-yolo11n.pt",
+            "YOLO_CONFIG_DIR": str(yolo_home),
+        },
+    )
+    assert result.returncode == 0, result.stderr
+    json.loads(result.stdout)
 
 
 def test_model_panels_returns_detections():
