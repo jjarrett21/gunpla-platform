@@ -59,6 +59,32 @@ def test_canonical_heldout_from_repository_file_blocks_export(tmp_path: Path):
         build_dataset(labels_dir, tmp_path / "pages", tmp_path / "out", heldout=heldout)
 
 
+def test_tiny_box_dimension_rejected(tmp_path: Path):
+    kit = 8010
+    row = {"page_no": 1, "step_no": 1, "x": 0.1, "y": 0.2, "w": 1e-7, "h": 0.4}
+    labels_dir = tmp_path / "labels"
+    labels_dir.mkdir()
+    (labels_dir / f"{kit}.json").write_text(json.dumps([row]))
+    kit_dir = tmp_path / "pages" / str(kit)
+    kit_dir.mkdir(parents=True)
+    (kit_dir / "1.png").write_bytes(b"x")
+    with pytest.raises(ValueError, match=f"kit {kit} page 1 invalid box.*at least 0.001"):
+        build_dataset(labels_dir, tmp_path / "pages", tmp_path / "out", heldout=set())
+
+
+def test_oversized_coordinate_reports_invalid_row(tmp_path: Path):
+    kit = 8011
+    row = {"page_no": 1, "step_no": 1, "x": 10**400, "y": 0.1, "w": 0.2, "h": 0.3}
+    labels_dir = tmp_path / "labels"
+    labels_dir.mkdir()
+    (labels_dir / f"{kit}.json").write_text(json.dumps([row]))
+    kit_dir = tmp_path / "pages" / str(kit)
+    kit_dir.mkdir(parents=True)
+    (kit_dir / "1.png").write_bytes(b"x")
+    with pytest.raises(ValueError, match=f"kit {kit} page 1 invalid box"):
+        build_dataset(labels_dir, tmp_path / "pages", tmp_path / "out", heldout=set())
+
+
 def test_invalid_box_geometry_raises(tmp_path: Path):
     kit = 8001
     labels_dir = tmp_path / "labels"
@@ -79,6 +105,49 @@ def test_box_edge_clamped_within_tolerance():
     row = {"page_no": 1, "step_no": 1, "x": 0.0, "y": 0.0, "w": 1.001, "h": 0.5}
     clamped = _validate_and_clamp_box(row, kit_id=1, page_no=1)
     assert to_yolo(clamped) == "0 0.500000 0.250000 1.000000 0.500000"
+
+
+def test_zero_pngs_lists_annotated_pages(tmp_path: Path):
+    kit = 8012
+    labels_dir = tmp_path / "labels"
+    labels_dir.mkdir()
+    (labels_dir / f"{kit}.json").write_text(
+        json.dumps(
+            [
+                {"page_no": 1, "step_no": 1, "x": 0.1, "y": 0.2, "w": 0.3, "h": 0.4},
+                {"page_no": 3, "step_no": 2, "x": 0.2, "y": 0.3, "w": 0.3, "h": 0.4},
+            ]
+        )
+    )
+    out = tmp_path / "yolo"
+    stale = out / "images" / "train" / "stale.png"
+    stale.parent.mkdir(parents=True)
+    stale.write_text("keep-me")
+    with pytest.raises(ValueError, match=f"kit {kit} missing renders.*\\[1, 3\\]"):
+        build_dataset(labels_dir, tmp_path / "pages", out, heldout=set())
+    assert stale.read_text() == "keep-me"
+
+
+def test_dangling_page_symlink_counts_as_missing(tmp_path: Path):
+    kit = 8013
+    labels_dir = tmp_path / "labels"
+    labels_dir.mkdir()
+    (labels_dir / f"{kit}.json").write_text(
+        json.dumps(
+            [{"page_no": 3, "step_no": 1, "x": 0.1, "y": 0.2, "w": 0.3, "h": 0.4}]
+        )
+    )
+    kit_dir = tmp_path / "pages" / str(kit)
+    kit_dir.mkdir(parents=True)
+    (kit_dir / "1.png").write_bytes(b"ok")
+    (kit_dir / "3.png").symlink_to(tmp_path / "missing.png")
+    out = tmp_path / "yolo"
+    stale = out / "images" / "train" / "stale.png"
+    stale.parent.mkdir(parents=True)
+    stale.write_text("keep-me")
+    with pytest.raises(ValueError, match=f"kit {kit} missing renders.*\\[3\\]"):
+        build_dataset(labels_dir, tmp_path / "pages", out, heldout=set())
+    assert stale.read_text() == "keep-me"
 
 
 def test_annotated_page_without_render_raises_before_clearing(tmp_path: Path):

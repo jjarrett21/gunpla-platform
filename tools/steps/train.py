@@ -19,6 +19,7 @@ STEPS = Path(__file__).resolve().parent
 
 FIXED_HELDOUT_IDS = {1059, 2678, 977}
 EDGE_EPS = 0.002
+MIN_BOX_DIM = 0.001
 
 
 def repo_root() -> Path:
@@ -51,7 +52,7 @@ def _validate_and_clamp_box(row: dict, *, kit_id: int, page_no: int) -> dict:
         y = float(row["y"])
         w = float(row["w"])
         h = float(row["h"])
-    except (KeyError, TypeError, ValueError) as exc:
+    except (KeyError, OverflowError, TypeError, ValueError) as exc:
         raise ValueError(
             f"kit {kit_id} page {page_no} invalid box {row!r}: {exc}"
         ) from exc
@@ -60,10 +61,10 @@ def _validate_and_clamp_box(row: dict, *, kit_id: int, page_no: int) -> dict:
             raise ValueError(
                 f"kit {kit_id} page {page_no} invalid box {row!r}: non-finite {name}"
             )
-    if w <= 0 or h <= 0:
+    if w < MIN_BOX_DIM or h < MIN_BOX_DIM:
         raise ValueError(
             f"kit {kit_id} page {page_no} invalid box {row!r}: "
-            f"non-positive width or height"
+            f"width and height must be at least {MIN_BOX_DIM}"
         )
     x2 = x + w
     y2 = y + h
@@ -76,16 +77,18 @@ def _validate_and_clamp_box(row: dict, *, kit_id: int, page_no: int) -> dict:
         raise ValueError(
             f"kit {kit_id} page {page_no} invalid box {row!r}: outside page bounds"
         )
-    x = max(0.0, x)
-    y = max(0.0, y)
-    x2 = min(1.0, x2)
-    y2 = min(1.0, y2)
-    w = x2 - x
-    h = y2 - y
-    if w <= 0 or h <= 0:
-        raise ValueError(
-            f"kit {kit_id} page {page_no} invalid box {row!r}: collapsed after clamp"
-        )
+    if x < 0 or y < 0 or x2 > 1 or y2 > 1:
+        x = max(0.0, x)
+        y = max(0.0, y)
+        x2 = min(1.0, x2)
+        y2 = min(1.0, y2)
+        w = x2 - x
+        h = y2 - y
+        if w < MIN_BOX_DIM or h < MIN_BOX_DIM:
+            raise ValueError(
+                f"kit {kit_id} page {page_no} invalid box {row!r}: "
+                f"width and height must be at least {MIN_BOX_DIM}"
+            )
     return {**row, "x": x, "y": y, "w": w, "h": h}
 
 
@@ -103,8 +106,13 @@ def load_heldout_ids(path: Path | None = None) -> set[int]:
 
 def _kit_pages(pages_root: Path, kit_id: int) -> list[int]:
     directory = pages_root / str(kit_id)
-    pages = sorted(directory.glob("*.png"), key=lambda path: int(path.stem))
-    return [int(page.stem) for page in pages]
+    if not directory.is_dir():
+        return []
+    page_numbers: list[int] = []
+    for path in sorted(directory.glob("*.png"), key=lambda item: int(item.stem)):
+        if path.resolve().is_file():
+            page_numbers.append(int(path.stem))
+    return page_numbers
 
 
 def build_dataset(
@@ -150,15 +158,14 @@ def build_dataset(
             by_page[int(row["page_no"])].append(row)
 
         page_numbers = _kit_pages(pages_root, kit_id)
-        if not page_numbers:
-            raise ValueError(f"no pages found for kit {kit_id} under {pages_root}")
-
         rendered = set(page_numbers)
         missing = sorted(page for page in by_page if page not in rendered)
         if missing:
             raise ValueError(
                 f"kit {kit_id} missing renders for annotated pages: {missing}"
             )
+        if not page_numbers:
+            raise ValueError(f"no pages found for kit {kit_id} under {pages_root}")
 
         for page_no, rows in list(by_page.items()):
             by_page[page_no] = [
