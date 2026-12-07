@@ -11,7 +11,6 @@ import random
 from datetime import date
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
 KITS_DIR = Path(__file__).resolve().parent / "kits"
 
 EXISTING_LABELED = {4921, 5019, 5545, 67, 69, 1059, 2678, 977}
@@ -40,7 +39,6 @@ HELDOUT_QUOTAS: dict[tuple[str, str], int] = {
 }
 
 WILDCARD = "*"
-ERAS = ("pre-2010", "2010-2017", "2018+", "unknown")
 
 
 def _as_date(release_date: date | str | None) -> date | None:
@@ -89,45 +87,40 @@ def _row_stratum(row: dict) -> tuple[str, str]:
     return stratum(row.get("grade"), row.get("name_en"), row.get("release_date"))
 
 
-def _candidates(
+def _primary_candidates(
     rows: list[dict],
     grade_key: str,
     era_key: str,
-    exclude: set[int],
-    picked: set[int],
-    need: int,
+    blocked: set[int],
 ) -> list[dict]:
-    blocked = exclude | picked
     out: list[dict] = []
-
-    def matches(row: dict) -> bool:
+    for row in rows:
         if row["id"] in blocked:
-            return False
+            continue
         g, e = _row_stratum(row)
         grade_ok = grade_key == WILDCARD or g == grade_key
         era_ok = era_key == WILDCARD or e == era_key
-        return grade_ok and era_ok
-
-    for row in rows:
-        if matches(row):
+        if grade_ok and era_ok:
             out.append(row)
+    return out
 
-    if era_key != WILDCARD and len(out) < need:
-        fallback: list[dict] = []
-        for row in rows:
-            if row["id"] in blocked:
-                continue
-            g, e = _row_stratum(row)
-            if grade_key != WILDCARD and g != grade_key:
-                continue
-            if e == era_key:
-                continue
-            fallback.append(row)
-        seen = {r["id"] for r in out}
-        for row in fallback:
-            if row["id"] not in seen:
-                out.append(row)
-                seen.add(row["id"])
+
+def _fallback_candidates(
+    rows: list[dict],
+    grade_key: str,
+    era_key: str,
+    blocked: set[int],
+) -> list[dict]:
+    if grade_key == WILDCARD or era_key == WILDCARD:
+        return []
+    out: list[dict] = []
+    for row in rows:
+        if row["id"] in blocked:
+            continue
+        g, e = _row_stratum(row)
+        if g != grade_key or e == era_key:
+            continue
+        out.append(row)
     return out
 
 
@@ -143,13 +136,21 @@ def pick(
 
     for grade_key, era_key in sorted(quotas):
         need = quotas[(grade_key, era_key)]
-        pool = _candidates(rows, grade_key, era_key, exclude, picked, need)
-        if len(pool) < need:
+        blocked = exclude | picked
+        primary = _primary_candidates(rows, grade_key, era_key, blocked)
+        fallback = _fallback_candidates(rows, grade_key, era_key, blocked)
+
+        if len(primary) >= need:
+            chosen = rng.sample(primary, need)
+        elif len(primary) + len(fallback) < need:
             raise ValueError(
                 f"not enough kits for ({grade_key!r}, {era_key!r}): "
-                f"need {need}, have {len(pool)}"
+                f"need {need}, have {len(primary)} exact and {len(fallback)} fallback"
             )
-        chosen = rng.sample(pool, need)
+        else:
+            chosen = list(primary)
+            chosen.extend(rng.sample(fallback, need - len(chosen)))
+
         for row in chosen:
             picked.add(row["id"])
             result.append(row["id"])

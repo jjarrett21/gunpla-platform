@@ -2,6 +2,8 @@
 
 from datetime import date
 
+import pytest
+
 from pick_kits import pick, stratum
 
 
@@ -49,3 +51,45 @@ def test_pick_skips_failed():
         "HG",
         "2018+",
     )
+
+
+def test_pick_keeps_available_exact_matches_when_stratum_is_short():
+    rows = [
+        {
+            "id": 1,
+            "grade": "HG",
+            "name_en": "OLD",
+            "release_date": date(2005, 1, 1),
+        },
+        *[
+            {
+                "id": i,
+                "grade": "HG",
+                "name_en": f"NEW {i}",
+                "release_date": date(2020, 1, 1),
+            }
+            for i in range(2, 6)
+        ],
+    ]
+    chosen = pick(rows, {("HG", "pre-2010"): 2}, exclude=set(), seed=7)
+    assert 1 in chosen
+    assert len(chosen) == 2
+
+
+def test_pick_pre2010_wildcard_raises_when_pool_exhausted():
+    rows = [
+        {
+            "id": 1,
+            "grade": "MG",
+            "name_en": "OLD",
+            "release_date": date(2005, 1, 1),
+        },
+        {
+            "id": 2,
+            "grade": "HG",
+            "name_en": "NEW",
+            "release_date": date(2021, 1, 1),
+        },
+    ]
+    with pytest.raises(ValueError, match="pre-2010"):
+        pick(rows, {("*", "pre-2010"): 1}, exclude={1}, seed=7)
