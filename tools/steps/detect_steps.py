@@ -21,7 +21,7 @@ from PIL import Image
 from yolo_panels import model_panels
 
 STEPS_DIR = Path(__file__).resolve().parent
-DEFAULT_PANEL_WEIGHTS = STEPS_DIR / "models" / "panel-yolo11n.pt"
+DEFAULT_PANEL_WEIGHTS = STEPS_DIR / "models" / "panel-yolo11s.pt"
 
 
 def panel_weights_path() -> Path:

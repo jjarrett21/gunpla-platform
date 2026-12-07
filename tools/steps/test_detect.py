@@ -29,7 +29,7 @@ def resolve_weights_for_tests() -> Path | None:
     if override:
         path = Path(override)
         return path if path.is_file() else None
-    default = ROOT / "tools/steps/models/panel-yolo11n.pt"
+    default = ROOT / "tools/steps/models/panel-yolo11s.pt"
     if default.is_file():
         return default
     for candidate in (RUNS_LAST, RUNS_BEST):
@@ -63,7 +63,7 @@ def test_sample_page_finds_steps():
         pytest.skip(f"missing {image}")
     steps = run_detect(
         image,
-        env={"GUNPLA_PANEL_WEIGHTS": "/nonexistent/panel-yolo11n.pt"},
+        env={"GUNPLA_PANEL_WEIGHTS": "/nonexistent/panel-yolo11s.pt"},
     )
     numbers = [step["step_no"] for step in steps]
     assert len(numbers) >= 20
@@ -118,7 +118,7 @@ def test_unnumbered_panels_continue_across_pages():
     for page in (2, 3):
         steps = run_detect(directory / f"{page}.png")
         expected = [label for label in labels if label["page_no"] == page]
-        assert len(match_panels(expected, steps)) >= 5
+        assert len(match_panels(expected, steps)) == len(expected)
         assert [box["step_no"] for box in steps] == list(
             range(offset + 1, offset + len(steps) + 1)
         )
@@ -167,7 +167,7 @@ def test_missing_weights_falls_back(tmp_path: Path):
     warm_cache = tmp_path / "warm-cache"
     warm_cache.mkdir()
     blocked = {
-        "GUNPLA_PANEL_WEIGHTS": "/nonexistent/panel-yolo11n.pt",
+        "GUNPLA_PANEL_WEIGHTS": "/nonexistent/panel-yolo11s.pt",
         "TMPDIR": str(warm_cache),
     }
 
@@ -181,7 +181,7 @@ def test_missing_weights_falls_back(tmp_path: Path):
     cold_page3_cache = tmp_path / "cold-page3-cache"
     cold_page3_cache.mkdir()
     cold_first = {
-        "GUNPLA_PANEL_WEIGHTS": "/nonexistent/panel-yolo11n.pt",
+        "GUNPLA_PANEL_WEIGHTS": "/nonexistent/panel-yolo11s.pt",
         "TMPDIR": str(cold_page3_cache),
     }
     assert run_detect(directory / "3.png", env=cold_first) == golden["page3"]
@@ -281,7 +281,7 @@ def test_detect_imports_on_read_only_source(tmp_path: Path):
         timeout=60,
         env={
             **os.environ,
-            "GUNPLA_PANEL_WEIGHTS": "/nonexistent/panel-yolo11n.pt",
+            "GUNPLA_PANEL_WEIGHTS": "/nonexistent/panel-yolo11s.pt",
             "YOLO_CONFIG_DIR": str(yolo_home),
         },
     )

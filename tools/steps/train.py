@@ -2,7 +2,7 @@
 # requires-python = ">=3.12"
 # dependencies = ["ultralytics"]
 # ///
-"""Export labeled manual pages to a YOLO dataset and train yolo11n."""
+"""Export labeled manual pages to a YOLO dataset and train yolo11s."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ def repo_root() -> Path:
 ROOT = repo_root()
 
 DEFAULT_LABELS_DIR = STEPS / "labels" / "train"
-DEFAULT_WEIGHTS = STEPS / "models" / "panel-yolo11n.pt"
+DEFAULT_WEIGHTS = STEPS / "models" / "panel-yolo11s.pt"
 DEFAULT_PAGES = ROOT / "data" / "pages"
 DEFAULT_YOLO_OUT = ROOT / "data" / "yolo"
 HELDOUT_FILE = STEPS / "kits" / "heldout.txt"
@@ -227,7 +227,7 @@ def run_training(
 ) -> Path:
     from ultralytics import YOLO
 
-    model = YOLO("yolo11n.pt")
+    model = YOLO("yolo11s.pt")
     results = model.train(
         data=str(data_yaml),
         epochs=epochs,

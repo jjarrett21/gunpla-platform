@@ -14,7 +14,7 @@ Tuning uses the original labels for 4921, 5019, and 5545 plus visually annotated
 
 ## Trained YOLO detector
 
-When `tools/steps/models/panel-yolo11n.pt` exists (or the path in `GUNPLA_PANEL_WEIGHTS`), `detect_steps.py` uses the model for panel boxes and falls back to the CV pipeline otherwise. Model `confidence` scores pass through unchanged; printed step numbers still come from badge OCR and corner text when needed.
+When `tools/steps/models/panel-yolo11s.pt` exists (or the path in `GUNPLA_PANEL_WEIGHTS`), `detect_steps.py` uses the model for panel boxes and falls back to the CV pipeline otherwise. Model `confidence` scores pass through unchanged; printed step numbers still come from badge OCR and corner text when needed.
 
 Train or refresh weights:
 
@@ -22,6 +22,15 @@ Train or refresh weights:
 uv run tools/steps/train.py
 ```
 
-`train.py` exports labeled pages from `tools/steps/labels/train/` into `data/yolo/`, trains YOLO11n at `imgsz=1024` with `batch=8`, `epochs=100`, `device=mps`, and `patience=20`, and copies `best.pt` to `tools/steps/models/panel-yolo11n.pt`. Use `--export-only` to build the dataset without training. Kits listed in `tools/steps/kits/heldout.txt` are excluded from training and validation export.
+`train.py` exports labeled pages from `tools/steps/labels/train/` into `data/yolo/`, trains YOLO11s at `imgsz=1024` with `batch=8`, `epochs=100`, `device=mps`, and `patience=20`, and copies `best.pt` to `tools/steps/models/panel-yolo11s.pt`. Use `--export-only` to build the dataset without training. Kits listed in `tools/steps/kits/heldout.txt` are excluded from training and validation export.
+
+Labels follow one rule: one box per printed step number (sub-steps like "3-3" are their own step, a step that wraps into another column gets one box per part with the same `step_no`, and pages without printed numbers use solid-bordered cells).
+
+Held-out results (`eval.py`, 7 kits, 412 panels, IoU ≥ 0.5):
+
+| Detector | Recall | Precision | s/page |
+|---|---|---|---|
+| CV pipeline | 0.655 | 0.616 | 1.3 |
+| YOLO11s, shipped weights | 0.985 | 0.896 | 2.9 |
 
 **License:** Ultralytics is AGPL-3.0. That is fine for this offline tool whose output is JSON. If the model ever ships inside a public service, revisit and switch to RT-DETR via HF transformers (Apache-2.0).
