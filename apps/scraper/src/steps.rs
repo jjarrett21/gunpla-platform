@@ -79,14 +79,18 @@ pub fn detector_script(repo_root: &Path) -> PathBuf {
     repo_root.join("tools/steps/detect_steps.py")
 }
 
-pub fn run_cv_detector(repo_root: &Path, image_path: &Path) -> anyhow::Result<String> {
+/// Runs the detector once for all `image_paths` and returns one JSON array per page, in order.
+pub fn run_cv_detector(repo_root: &Path, image_paths: &[PathBuf]) -> anyhow::Result<Vec<String>> {
     let script = detector_script(repo_root);
+    let mut args = vec![
+        "run".to_string(),
+        script.to_str().context("detector script path")?.to_string(),
+    ];
+    for path in image_paths {
+        args.push(path.to_str().context("page image path")?.to_string());
+    }
     let output = Command::new("uv")
-        .args([
-            "run",
-            script.to_str().context("detector script path")?,
-            image_path.to_str().context("page image path")?,
-        ])
+        .args(&args)
         .current_dir(repo_root)
         .output()
         .context("run cv detector")?;
@@ -94,7 +98,12 @@ pub fn run_cv_detector(repo_root: &Path, image_path: &Path) -> anyhow::Result<St
         let stderr = String::from_utf8_lossy(&output.stderr);
         bail!("detect_steps.py failed: {stderr}");
     }
-    Ok(String::from_utf8(output.stdout).context("detector stdout utf-8")?)
+    let stdout = String::from_utf8(output.stdout).context("detector stdout utf-8")?;
+    let lines: Vec<String> = stdout.lines().map(str::to_string).collect();
+    if lines.len() != image_paths.len() {
+        bail!("detector printed {} results for {} pages", lines.len(), image_paths.len());
+    }
+    Ok(lines)
 }
 
 fn extract_json_array(text: &str) -> anyhow::Result<&str> {
@@ -184,18 +193,34 @@ async fn process_kit(
         return Ok(());
     }
 
-    let mut all_steps = Vec::new();
+    let mut image_paths = Vec::new();
     for page in &pages {
         let image_path = repo_root.join(&page.image_path);
         if !image_path.is_file() {
             bail!("missing page image {}", image_path.display());
         }
-        let json = match detector {
-            Detector::Cv => run_cv_detector(repo_root, &image_path)?,
-            Detector::Claude => run_claude_detector(&image_path)?,
-        };
-        let mut steps = parse_detector_output(json.trim(), kit.id, page.page_no, model)?;
+        image_paths.push(image_path);
+    }
+    let mut all_steps = Vec::new();
+    let mut add_page = |page_no: i64, json: &str| -> anyhow::Result<()> {
+        let mut steps = parse_detector_output(json.trim(), kit.id, page_no, model)
+            .with_context(|| format!("kit {} page {page_no}", kit.id))?;
         all_steps.append(&mut steps);
+        Ok(())
+    };
+    match detector {
+        Detector::Cv => {
+            let outputs = run_cv_detector(repo_root, &image_paths)?;
+            for (page, json) in pages.iter().zip(&outputs) {
+                add_page(page.page_no, json)?;
+            }
+        }
+        // Parse each Claude answer before asking about the next page.
+        Detector::Claude => {
+            for (page, path) in pages.iter().zip(&image_paths) {
+                add_page(page.page_no, &run_claude_detector(path)?)?;
+            }
+        }
     }
 
     replace_steps(pool, kit.id, &all_steps).await?;

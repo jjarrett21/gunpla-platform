@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["opencv-python-headless", "pytesseract", "numpy"]
+# dependencies = ["opencv-python-headless", "pytesseract", "numpy", "ultralytics"]
 # ///
 """Detect assembly panels in rendered Bandai manual pages."""
 
@@ -17,6 +17,18 @@ import cv2
 import numpy as np
 import pytesseract
 from PIL import Image
+
+from yolo_panels import model_available, model_panels
+
+STEPS_DIR = Path(__file__).resolve().parent
+DEFAULT_PANEL_WEIGHTS = STEPS_DIR / "models" / "panel-yolo11s.pt"
+
+
+def panel_weights_path() -> Path:
+    override = os.environ.get("GUNPLA_PANEL_WEIGHTS")
+    if override:
+        return Path(override)
+    return DEFAULT_PANEL_WEIGHTS
 
 
 @dataclass(frozen=True)
@@ -854,11 +866,81 @@ def number_panels(steps, last):
     return last
 
 
+def _scaled_gray(image_path: Path):
+    gray = cv2.imread(str(image_path), cv2.IMREAD_GRAYSCALE)
+    if gray is None:
+        raise ValueError(f"could not read image: {image_path}")
+    if min(gray.shape) < 100:
+        return None, None
+    scale = min(1, 2000 / min(gray.shape), 5500 / max(gray.shape))
+    local = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    return gray, local
+
+
+def cv_numbered_refs(local) -> list[dict]:
+    """Badge-OCR panels with printed step numbers, for YOLO step_no transfer."""
+    numbered = numbered_panels(local)
+    return [
+        box
+        for box in numbered
+        if "step_no" in box and box.get("confidence", 0) >= 0.45
+    ]
+
+
+def transfer_step_numbers(model_boxes: list[dict], cv_refs: list[dict]) -> None:
+    candidates: list[tuple[float, int, int]] = []
+    for index, box in enumerate(model_boxes):
+        for ref in cv_refs:
+            iou = box_iou(box, ref)
+            if iou >= 0.5:
+                candidates.append((iou, index, ref["step_no"]))
+    candidates.sort(reverse=True)
+    used_boxes: set[int] = set()
+    used_numbers: set[int] = set()
+    for iou, index, step_no in candidates:
+        if index in used_boxes or step_no in used_numbers:
+            continue
+        model_boxes[index]["step_no"] = step_no
+        used_boxes.add(index)
+        used_numbers.add(step_no)
+
+
+def find_panels_with_model(page: Path) -> list[dict]:
+    weights = panel_weights_path()
+    if not weights.is_file():
+        return find_panels(page)
+    _, local = _scaled_gray(page)
+    if local is None:
+        return []
+    cv_refs = cv_numbered_refs(local)
+    model_boxes = model_panels(page, weights)
+    if model_boxes is None:
+        return find_panels(page)
+    # Zero model boxes is valid (covers, parts lists); do not fall back to CV.
+    transfer_step_numbers(model_boxes, cv_refs)
+    if any("step_no" not in box for box in model_boxes):
+        read_corner_numbers(page_text(local), model_boxes)
+    return model_boxes
+
+
+def detector_version_material(page_parent: Path) -> bytes:
+    material = Path(__file__).read_bytes() + os.fsencode(page_parent)
+    material += (STEPS_DIR / "yolo_panels.py").read_bytes()
+    weights = panel_weights_path()
+    # Key on the detector that will actually run, so CV and YOLO prefixes never mix.
+    if model_available(weights):
+        stat = weights.stat()
+        material += (
+            f"{weights.resolve()}:{stat.st_size}:{stat.st_mtime_ns}".encode()
+        )
+    return material
+
+
 def detect_steps(image_path: str | Path) -> list[dict]:
     """Read a rendered page and carry generated numbering across its siblings."""
     os.environ.setdefault("OMP_THREAD_LIMIT", "1")
     page = Path(image_path).resolve()
-    steps = find_panels(page)
+    steps = find_panels_with_model(page)
     if not page.stem.isdecimal():
         number_panels(steps, 0)
         return steps
@@ -874,7 +956,7 @@ def detect_steps(image_path: str | Path) -> list[dict]:
     )
     # The scraper starts a fresh process per page. Cache only the prefix counts,
     # keyed by the detector version and the metadata for each preceding image.
-    version = sha256(Path(__file__).read_bytes() + os.fsencode(page.parent)).hexdigest()
+    version = sha256(detector_version_material(page.parent)).hexdigest()
     cache = Path(gettempdir()) / f"gunpla-panels-{version}.json"
     try:
         previous = json.loads(cache.read_text())
@@ -896,7 +978,7 @@ def detect_steps(image_path: str | Path) -> list[dict]:
             return steps
         else:
             previous = []
-            last = number_panels(find_panels(path), last)
+            last = number_panels(find_panels_with_model(path), last)
         prefix.append([*identity, last])
     if prefix == previous[: len(prefix)]:
         return steps
@@ -915,11 +997,13 @@ def detect_steps(image_path: str | Path) -> list[dict]:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("page")
+    # Several pages in one call print one JSON line each, so the model loads once per kit.
+    parser.add_argument("pages", nargs="+")
     args = parser.parse_args()
     cv2.setNumThreads(1)
     try:
-        print(json.dumps(detect_steps(args.page)))
+        for page in args.pages:
+            print(json.dumps(detect_steps(page)), flush=True)
     except ValueError as exc:
         parser.exit(1, f"{exc}\n")
 
