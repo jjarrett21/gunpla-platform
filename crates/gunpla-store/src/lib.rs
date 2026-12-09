@@ -1,6 +1,7 @@
 use anyhow::{Context, bail};
 use async_trait::async_trait;
 use s3::creds::Credentials;
+use s3::error::S3Error;
 use s3::{Bucket, Region};
 use std::path::PathBuf;
 
@@ -26,9 +27,17 @@ impl Store for FsStore {
                 .await
                 .with_context(|| format!("create dirs for {}", path.display()))?;
         }
-        tokio::fs::write(&path, bytes)
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .context("object key must end with a file name")?;
+        let tmp_path = path.with_file_name(format!(".{file_name}.upload.part"));
+        tokio::fs::write(&tmp_path, &bytes)
             .await
-            .with_context(|| format!("write {}", path.display()))?;
+            .with_context(|| format!("write {}", tmp_path.display()))?;
+        tokio::fs::rename(&tmp_path, &path)
+            .await
+            .with_context(|| format!("rename {} -> {}", tmp_path.display(), path.display()))?;
         Ok(())
     }
 
@@ -97,14 +106,8 @@ impl Store for S3Store {
             Ok(resp) if resp.status_code() == 200 => Ok(Some(resp.bytes().to_vec())),
             Ok(resp) if resp.status_code() == 404 => Ok(None),
             Ok(resp) => bail!("S3 get {key}: unexpected status {}", resp.status_code()),
-            Err(e) => {
-                let msg = e.to_string();
-                if msg.contains("404") || msg.contains("Not Found") {
-                    Ok(None)
-                } else {
-                    Err(e).with_context(|| format!("S3 get {key}"))
-                }
-            }
+            Err(S3Error::HttpFailWithBody(404, _)) => Ok(None),
+            Err(e) => Err(e).with_context(|| format!("S3 get {key}")),
         }
     }
 
@@ -138,8 +141,16 @@ pub fn store_from_env() -> anyhow::Result<Box<dyn Store>> {
     if all_set {
         return Ok(Box::new(S3Store::from_env()?));
     }
-    if bucket_vars.iter().any(|v| std::env::var(v).is_ok()) {
-        bail!("object store: set all BUCKET_* variables or none");
+    let missing: Vec<&str> = bucket_vars
+        .iter()
+        .copied()
+        .filter(|name| std::env::var(name).is_err())
+        .collect();
+    if missing.len() < bucket_vars.len() {
+        eprintln!(
+            "warning: incomplete BUCKET_* configuration (missing: {}); using filesystem store",
+            missing.join(", ")
+        );
     }
     let root = std::env::var("GUNPLA_STORE_DIR")
         .map(PathBuf::from)
@@ -179,6 +190,7 @@ pub fn valid_key(kit_id: i64, key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::Store;
     use tempfile::tempdir;
 
     #[tokio::test]
@@ -207,5 +219,48 @@ mod tests {
         assert!(!valid_key(1, "kits/1/steps/1-ABCDEF12.webp"));
         assert!(valid_key(1, "kits/1/steps/1-abcdef12.webp"));
         assert!(valid_key(67, "kits/67/pages/3-a1b2c3d4.webp"));
+    }
+
+    #[test]
+    fn partial_bucket_vars_fall_back_to_fs() {
+        let dir = tempdir().unwrap();
+        let prior: Vec<(String, Option<String>)> = [
+            "BUCKET_NAME",
+            "BUCKET_ENDPOINT",
+            "BUCKET_ACCESS_KEY_ID",
+            "BUCKET_SECRET_ACCESS_KEY",
+            "BUCKET_REGION",
+            "GUNPLA_STORE_DIR",
+        ]
+        .iter()
+        .map(|name| {
+            let key = name.to_string();
+            let val = std::env::var(name).ok();
+            std::env::remove_var(name);
+            (key, val)
+        })
+        .collect();
+
+        std::env::set_var("BUCKET_REGION", "us-east-1");
+        std::env::set_var("GUNPLA_STORE_DIR", dir.path());
+
+        let store = store_from_env().expect("filesystem fallback");
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            store
+                .put("kits/1/steps/0-aabbccdd.webp", b"x".to_vec(), "image/webp")
+                .await
+                .unwrap();
+            assert!(store.get("kits/1/steps/0-aabbccdd.webp").await.unwrap().is_some());
+        });
+
+        drop(store);
+        for (key, val) in prior {
+            match val {
+                Some(v) => std::env::set_var(&key, v),
+                None => std::env::remove_var(&key),
+            }
+        }
     }
 }

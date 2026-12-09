@@ -1,13 +1,19 @@
-use chrono::Utc;
+use anyhow::bail;
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use gunpla_db::{
-    build_data, pages_for_kit, replace_pages, replace_steps, upsert_kit, Kit, Page, Step,
+    build_data, replace_pages, replace_steps, upsert_kit, Kit, Page, PageImage, Step, StepImage,
 };
 use gunpla_scraper::pages::repo_root;
-use gunpla_scraper::publish::{publish_with_store, FailOnNthPut};
+use gunpla_scraper::publish::{
+    publish_with_store, try_acquire_kit_publish_lock, KIT_PUBLISH_LOCK_NAMESPACE,
+};
 use gunpla_store::{FsStore, Store};
 use sqlx::PgPool;
-use std::path::PathBuf;
-use tempfile::tempdir;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use tempfile::{tempdir, TempDir};
 
 fn sample_kit(id: i64) -> Kit {
     Kit {
@@ -45,23 +51,23 @@ fn step(kit_id: i64, seq: i32, page_no: i64, step_no: i64, x: f64) -> Step {
     }
 }
 
-async fn write_test_page(path: &PathBuf) {
-    let img = image::RgbaImage::from_pixel(400, 600, image::Rgba([200, 200, 200, 255]));
+async fn write_test_page(path: &Path, color: [u8; 4]) {
+    let img = image::RgbaImage::from_pixel(400, 600, image::Rgba(color));
     img.save(path).expect("write page png");
 }
 
-async fn seed_publishable_kit(pool: &PgPool, kit_id: i64, repo_root: &PathBuf) -> PathBuf {
+/// Synthetic page PNG in a private tempdir; `Page.image_path` is absolute.
+struct SeededKit {
+    #[allow(dead_code)]
+    _fixture: TempDir,
+    page_path: PathBuf,
+}
+
+async fn seed_publishable_kit(pool: &PgPool, kit_id: i64) -> SeededKit {
+    let fixture = tempdir().unwrap();
+    let page_path = fixture.path().join("1.png");
+    write_test_page(&page_path, [200, 200, 200, 255]).await;
     upsert_kit(pool, &sample_kit(kit_id)).await.unwrap();
-    let pages_dir = repo_root.join(format!("data/pages/test-publish-{kit_id}"));
-    tokio::fs::create_dir_all(&pages_dir).await.unwrap();
-    let page_path = pages_dir.join("1.png");
-    write_test_page(&page_path).await;
-    let rel = page_path
-        .strip_prefix(repo_root)
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .to_string();
     replace_pages(
         pool,
         kit_id,
@@ -70,7 +76,7 @@ async fn seed_publishable_kit(pool: &PgPool, kit_id: i64, repo_root: &PathBuf) -
             page_no: 1,
             width_px: 400,
             height_px: 600,
-            image_path: rel,
+            image_path: page_path.to_string_lossy().into_owned(),
         }],
     )
     .await
@@ -81,17 +87,84 @@ async fn seed_publishable_kit(pool: &PgPool, kit_id: i64, repo_root: &PathBuf) -
         step(kit_id, 2, 1, 3, 0.7),
     ];
     replace_steps(pool, kit_id, &steps).await.unwrap();
-    page_path
+    SeededKit {
+        _fixture: fixture,
+        page_path,
+    }
+}
+
+struct PublishedSnapshot {
+    steps: Vec<Step>,
+    step_images: Vec<StepImage>,
+    page_images: Vec<PageImage>,
+    manual_ready_at: Option<DateTime<Utc>>,
+    object_bytes: HashMap<String, Vec<u8>>,
+}
+
+async fn snapshot_published(pool: &PgPool, store: &FsStore, kit_id: i64) -> PublishedSnapshot {
+    let built = build_data(pool, kit_id).await.unwrap().expect("published kit");
+    let mut object_bytes = HashMap::new();
+    for img in &built.2 {
+        object_bytes.insert(
+            img.object_key.clone(),
+            store.get(&img.object_key).await.unwrap().expect("step object"),
+        );
+    }
+    for img in &built.3 {
+        object_bytes.insert(
+            img.object_key.clone(),
+            store.get(&img.object_key).await.unwrap().expect("page object"),
+        );
+    }
+    PublishedSnapshot {
+        steps: built.1,
+        step_images: built.2,
+        page_images: built.3,
+        manual_ready_at: built.0.manual_ready_at,
+        object_bytes,
+    }
+}
+
+/// Fails on the Nth `put` (1-based).
+struct FailOnNthPut<S> {
+    inner: S,
+    fail_on: usize,
+    counter: AtomicUsize,
+}
+
+impl<S> FailOnNthPut<S> {
+    fn new(inner: S, fail_on: usize) -> Self {
+        Self {
+            inner,
+            fail_on,
+            counter: AtomicUsize::new(0),
+        }
+    }
+}
+
+#[async_trait]
+impl<S: Store + Send + Sync> Store for FailOnNthPut<S> {
+    async fn put(&self, key: &str, bytes: Vec<u8>, content_type: &str) -> anyhow::Result<()> {
+        let n = self.counter.fetch_add(1, Ordering::SeqCst) + 1;
+        if n == self.fail_on {
+            bail!("injected upload failure on put #{n}");
+        }
+        self.inner.put(key, bytes, content_type).await
+    }
+
+    async fn get(&self, key: &str) -> anyhow::Result<Option<Vec<u8>>> {
+        self.inner.get(key).await
+    }
+
+    async fn delete(&self, key: &str) -> anyhow::Result<()> {
+        self.inner.delete(key).await
+    }
 }
 
 #[sqlx::test(migrations = "../../crates/gunpla-db/migrations")]
 async fn publish_writes_objects_and_rows(pool: PgPool) -> sqlx::Result<()> {
-    let kit_id = 67_i64;
-    let pages = pages_for_kit(&pool, kit_id).await.unwrap();
-    if pages.is_empty() {
-        eprintln!("skip publish_writes_objects_and_rows: kit 67 has no pages");
-        return Ok(());
-    }
+    let kit_id = 9201_i64;
+    let _seed = seed_publishable_kit(&pool, kit_id).await;
 
     let repo_root = repo_root();
     let store_dir = tempdir().unwrap();
@@ -114,15 +187,54 @@ async fn publish_writes_objects_and_rows(pool: PgPool) -> sqlx::Result<()> {
             count += 1;
         }
     }
-    assert!(count >= 3, "expected step webp files in store");
+    assert_eq!(count, 3);
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../crates/gunpla-db/migrations")]
+async fn kit_publish_lock_held_blocks_try_lock(pool: PgPool) -> sqlx::Result<()> {
+    let kit_id = 9202_i64;
+    let kit_key = i32::try_from(kit_id).unwrap();
+
+    let mut conn1 = pool.acquire().await.unwrap();
+    sqlx::query("SELECT pg_advisory_lock($1, $2)")
+        .bind(KIT_PUBLISH_LOCK_NAMESPACE)
+        .bind(kit_key)
+        .execute(&mut *conn1)
+        .await?;
+
+    let mut conn2 = pool.acquire().await.unwrap();
+    assert!(
+        !try_acquire_kit_publish_lock(&mut conn2, kit_id)
+            .await
+            .unwrap()
+    );
+
+    sqlx::query("SELECT pg_advisory_unlock($1, $2)")
+        .bind(KIT_PUBLISH_LOCK_NAMESPACE)
+        .bind(kit_key)
+        .execute(&mut *conn1)
+        .await?;
+
+    assert!(
+        try_acquire_kit_publish_lock(&mut conn2, kit_id)
+            .await
+            .unwrap()
+    );
+    sqlx::query("SELECT pg_advisory_unlock($1, $2)")
+        .bind(KIT_PUBLISH_LOCK_NAMESPACE)
+        .bind(kit_key)
+        .execute(&mut *conn2)
+        .await?;
+
     Ok(())
 }
 
 #[sqlx::test(migrations = "../../crates/gunpla-db/migrations")]
 async fn republish_deletes_stale_objects(pool: PgPool) -> sqlx::Result<()> {
     let kit_id = 9105_i64;
+    let _seed = seed_publishable_kit(&pool, kit_id).await;
     let repo_root = repo_root();
-    let _page_path = seed_publishable_kit(&pool, kit_id, &repo_root).await;
 
     let store_dir = tempdir().unwrap();
     let store = FsStore {
@@ -165,8 +277,8 @@ async fn republish_deletes_stale_objects(pool: PgPool) -> sqlx::Result<()> {
 #[sqlx::test(migrations = "../../crates/gunpla-db/migrations")]
 async fn failed_upload_keeps_previous_version(pool: PgPool) -> sqlx::Result<()> {
     let kit_id = 9106_i64;
+    let seed = seed_publishable_kit(&pool, kit_id).await;
     let repo_root = repo_root();
-    let _page_path = seed_publishable_kit(&pool, kit_id, &repo_root).await;
 
     let store_dir = tempdir().unwrap();
     let inner = FsStore {
@@ -176,8 +288,9 @@ async fn failed_upload_keeps_previous_version(pool: PgPool) -> sqlx::Result<()> 
     publish_with_store(&pool, &pool, &repo_root, kit_id, &inner)
         .await
         .unwrap();
-    let before = build_data(&pool, kit_id).await.unwrap().unwrap();
-    let keys_before: Vec<String> = before.2.iter().map(|i| i.object_key.clone()).collect();
+    let before = snapshot_published(&pool, &inner, kit_id).await;
+
+    write_test_page(&seed.page_path, [50, 100, 150, 255]).await;
 
     let failing = FailOnNthPut::new(
         FsStore {
@@ -194,13 +307,20 @@ async fn failed_upload_keeps_previous_version(pool: PgPool) -> sqlx::Result<()> 
         "unexpected error: {msg}"
     );
 
-    let after = build_data(&pool, kit_id).await.unwrap().unwrap();
+    let after = snapshot_published(&pool, &inner, kit_id).await;
     assert_eq!(
-        after.2.iter().map(|i| i.object_key.clone()).collect::<Vec<_>>(),
-        keys_before
+        serde_json::to_value(&after.steps).unwrap(),
+        serde_json::to_value(&before.steps).unwrap()
     );
-    for key in &keys_before {
-        assert!(inner.get(key).await.unwrap().is_some());
-    }
+    assert_eq!(
+        serde_json::to_value(&after.step_images).unwrap(),
+        serde_json::to_value(&before.step_images).unwrap()
+    );
+    assert_eq!(
+        serde_json::to_value(&after.page_images).unwrap(),
+        serde_json::to_value(&before.page_images).unwrap()
+    );
+    assert_eq!(after.manual_ready_at, before.manual_ready_at);
+    assert_eq!(after.object_bytes, before.object_bytes);
     Ok(())
 }

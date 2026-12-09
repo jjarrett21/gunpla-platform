@@ -5,11 +5,14 @@ use gunpla_db::{
 use gunpla_store::{valid_key, Store};
 use serde::Deserialize;
 use serde_json::json;
+use sqlx::postgres::PgConnection;
 use sqlx::PgPool;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// First int key for `pg_advisory_lock(namespace, kit_id)`.
+pub const KIT_PUBLISH_LOCK_NAMESPACE: i32 = 0x675F_7075; // "g_pu"
 
 pub fn crop_script(repo_root: &Path) -> PathBuf {
     repo_root.join("tools/steps/crop_steps.py")
@@ -82,7 +85,11 @@ pub fn build_crop_manifest(
 ) -> anyhow::Result<serde_json::Value> {
     let mut pages_json = Vec::with_capacity(pages.len());
     for p in pages {
-        let image_path = repo_root.join(&p.image_path);
+        let image_path = if Path::new(&p.image_path).is_absolute() {
+            PathBuf::from(&p.image_path)
+        } else {
+            repo_root.join(&p.image_path)
+        };
         pages_json.push(json!({
             "page_no": p.page_no,
             "image_path": image_path.to_str().context("page image path utf-8")?,
@@ -182,7 +189,44 @@ async fn delete_stale_keys_async(store: &dyn Store, stale: &[String]) {
     }
 }
 
-pub async fn publish_with_store(
+fn kit_lock_key(kit_id: i64) -> anyhow::Result<i32> {
+    i32::try_from(kit_id).context("kit_id out of range for publish advisory lock")
+}
+
+pub async fn try_acquire_kit_publish_lock(
+    conn: &mut PgConnection,
+    kit_id: i64,
+) -> anyhow::Result<bool> {
+    let kit_key = kit_lock_key(kit_id)?;
+    let row: (bool,) = sqlx::query_as("SELECT pg_try_advisory_lock($1, $2)")
+        .bind(KIT_PUBLISH_LOCK_NAMESPACE)
+        .bind(kit_key)
+        .fetch_one(conn)
+        .await?;
+    Ok(row.0)
+}
+
+async fn acquire_kit_publish_lock(conn: &mut PgConnection, kit_id: i64) -> anyhow::Result<()> {
+    let kit_key = kit_lock_key(kit_id)?;
+    sqlx::query("SELECT pg_advisory_lock($1, $2)")
+        .bind(KIT_PUBLISH_LOCK_NAMESPACE)
+        .bind(kit_key)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+async fn release_kit_publish_lock(conn: &mut PgConnection, kit_id: i64) -> anyhow::Result<()> {
+    let kit_key = kit_lock_key(kit_id)?;
+    sqlx::query("SELECT pg_advisory_unlock($1, $2)")
+        .bind(KIT_PUBLISH_LOCK_NAMESPACE)
+        .bind(kit_key)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+async fn publish_inner(
     read_pool: &PgPool,
     publish_pool: &PgPool,
     repo_root: &Path,
@@ -222,6 +266,25 @@ pub async fn publish_with_store(
     Ok(())
 }
 
+pub async fn publish_with_store(
+    read_pool: &PgPool,
+    publish_pool: &PgPool,
+    repo_root: &Path,
+    kit_id: i64,
+    store: &dyn Store,
+) -> anyhow::Result<()> {
+    let mut lock_conn = publish_pool.acquire().await?;
+    acquire_kit_publish_lock(&mut lock_conn, kit_id).await?;
+
+    let result = publish_inner(read_pool, publish_pool, repo_root, kit_id, store).await;
+
+    if let Err(e) = release_kit_publish_lock(&mut lock_conn, kit_id).await {
+        eprintln!("warning: failed to release kit publish lock for {kit_id}: {e:#}");
+    }
+
+    result
+}
+
 pub async fn run(read_pool: &PgPool, repo_root: &Path, kit_id: i64) -> anyhow::Result<()> {
     let publish_url = std::env::var("PUBLISH_DATABASE_URL")
         .or_else(|_| std::env::var("DATABASE_URL"))
@@ -233,40 +296,4 @@ pub async fn run(read_pool: &PgPool, repo_root: &Path, kit_id: i64) -> anyhow::R
     };
     let store = gunpla_store::store_from_env()?;
     publish_with_store(read_pool, &publish_pool, repo_root, kit_id, store.as_ref()).await
-}
-
-/// Test double: fails on the Nth `put` (1-based).
-pub struct FailOnNthPut<S> {
-    pub inner: S,
-    pub fail_on: usize,
-    counter: AtomicUsize,
-}
-
-impl<S> FailOnNthPut<S> {
-    pub fn new(inner: S, fail_on: usize) -> Self {
-        Self {
-            inner,
-            fail_on,
-            counter: AtomicUsize::new(0),
-        }
-    }
-}
-
-#[async_trait::async_trait]
-impl<S: Store + Send + Sync> Store for FailOnNthPut<S> {
-    async fn put(&self, key: &str, bytes: Vec<u8>, content_type: &str) -> anyhow::Result<()> {
-        let n = self.counter.fetch_add(1, Ordering::SeqCst) + 1;
-        if n == self.fail_on {
-            bail!("injected upload failure on put #{n}");
-        }
-        self.inner.put(key, bytes, content_type).await
-    }
-
-    async fn get(&self, key: &str) -> anyhow::Result<Option<Vec<u8>>> {
-        self.inner.get(key).await
-    }
-
-    async fn delete(&self, key: &str) -> anyhow::Result<()> {
-        self.inner.delete(key).await
-    }
 }
