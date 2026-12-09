@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useState, useEffect, useRef } from "react";
 import { hasMoreItems, shouldApplyFetchResult } from "../lib/kitsUi";
 
@@ -17,6 +18,7 @@ interface Kit {
   pdf_url: string | null;
   page_count: number | null;
   crawled_at: string;
+  has_manual: boolean;
 }
 
 interface KitsListResponse {
@@ -67,9 +69,9 @@ const ManualIcon = () => (
 function KitCard({ kit, index }: { kit: Kit; index: number }) {
   const title = displayTitle(kit);
   return (
-    <div
-      key={kit.id}
-      className="card p-0 overflow-hidden group"
+    <Link
+      href={`/kits/${kit.id}`}
+      className="card p-0 overflow-hidden group block"
       style={{ animationDelay: `${index * 50}ms` }}
     >
       <div className="relative h-48 bg-gray-100 overflow-hidden">
@@ -87,6 +89,11 @@ function KitCard({ kit, index }: { kit: Kit; index: number }) {
           />
         )}
         <div className="absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300" />
+        {kit.has_manual && (
+          <span className="absolute top-3 right-3 px-2 py-1 bg-green-600 text-white text-xs font-bold rounded-full shadow">
+            Manual ready
+          </span>
+        )}
       </div>
 
       <div className="p-6">
@@ -115,15 +122,26 @@ function KitCard({ kit, index }: { kit: Kit; index: number }) {
         <div className="flex items-center justify-between pt-4 border-t border-gray-100">
           <div className="flex space-x-3">
             {kit.pdf_url && (
-              <a
-                href={kit.pdf_url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex items-center space-x-1 text-green-600 hover:text-green-800 text-sm font-medium transition-colors"
+              <span
+                role="link"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  window.open(kit.pdf_url!, "_blank", "noopener,noreferrer");
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    window.open(kit.pdf_url!, "_blank", "noopener,noreferrer");
+                  }
+                }}
+                tabIndex={0}
+                className="flex items-center space-x-1 text-green-600 hover:text-green-800 text-sm font-medium transition-colors cursor-pointer"
               >
                 <ManualIcon />
                 <span>Manual</span>
-              </a>
+              </span>
             )}
           </div>
           {kit.release_date && (
@@ -131,7 +149,7 @@ function KitCard({ kit, index }: { kit: Kit; index: number }) {
           )}
         </div>
       </div>
-    </div>
+    </Link>
   );
 }
 
