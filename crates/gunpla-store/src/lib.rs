@@ -3,7 +3,23 @@ use async_trait::async_trait;
 use s3::creds::Credentials;
 use s3::error::S3Error;
 use s3::{Bucket, Region};
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+fn atomic_write_file(parent: &Path, dest: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)
+        .with_context(|| format!("create staging file in {}", parent.display()))?;
+    tmp.write_all(bytes)
+        .with_context(|| format!("write staging file {}", tmp.path().display()))?;
+    tmp.as_file()
+        .sync_all()
+        .with_context(|| format!("fsync staging file {}", tmp.path().display()))?;
+    if let Err(err) = tmp.persist(dest) {
+        let _ = std::fs::remove_file(err.file.path());
+        return Err(err.error).with_context(|| format!("install {}", dest.display()));
+    }
+    Ok(())
+}
 
 #[async_trait]
 pub trait Store: Send + Sync {
@@ -27,17 +43,14 @@ impl Store for FsStore {
                 .await
                 .with_context(|| format!("create dirs for {}", path.display()))?;
         }
-        let file_name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .context("object key must end with a file name")?;
-        let tmp_path = path.with_file_name(format!(".{file_name}.upload.part"));
-        tokio::fs::write(&tmp_path, &bytes)
+        let parent = path
+            .parent()
+            .context("object key must include a parent directory")?
+            .to_path_buf();
+        let dest = path.clone();
+        tokio::task::spawn_blocking(move || atomic_write_file(&parent, &dest, &bytes))
             .await
-            .with_context(|| format!("write {}", tmp_path.display()))?;
-        tokio::fs::rename(&tmp_path, &path)
-            .await
-            .with_context(|| format!("rename {} -> {}", tmp_path.display(), path.display()))?;
+            .context("spawn blocking fs put")??;
         Ok(())
     }
 

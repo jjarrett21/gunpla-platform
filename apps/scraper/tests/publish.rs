@@ -2,11 +2,12 @@ use anyhow::bail;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use gunpla_db::{
-    build_data, replace_pages, replace_steps, upsert_kit, Kit, Page, PageImage, Step, StepImage,
+    build_data, pages_for_kit, replace_pages, replace_steps, upsert_kit, Kit, Page, PageImage, Step,
+    StepImage,
 };
 use gunpla_scraper::pages::repo_root;
 use gunpla_scraper::publish::{
-    publish_with_store, try_acquire_kit_publish_lock, KIT_PUBLISH_LOCK_NAMESPACE,
+    kit_publish_lock_id, publish_with_store, try_acquire_kit_publish_lock,
 };
 use gunpla_store::{FsStore, Store};
 use sqlx::PgPool;
@@ -94,6 +95,7 @@ async fn seed_publishable_kit(pool: &PgPool, kit_id: i64) -> SeededKit {
 }
 
 struct PublishedSnapshot {
+    pages: Vec<Page>,
     steps: Vec<Step>,
     step_images: Vec<StepImage>,
     page_images: Vec<PageImage>,
@@ -102,6 +104,7 @@ struct PublishedSnapshot {
 }
 
 async fn snapshot_published(pool: &PgPool, store: &FsStore, kit_id: i64) -> PublishedSnapshot {
+    let pages = pages_for_kit(pool, kit_id).await.unwrap();
     let built = build_data(pool, kit_id).await.unwrap().expect("published kit");
     let mut object_bytes = HashMap::new();
     for img in &built.2 {
@@ -117,11 +120,27 @@ async fn snapshot_published(pool: &PgPool, store: &FsStore, kit_id: i64) -> Publ
         );
     }
     PublishedSnapshot {
+        pages,
         steps: built.1,
         step_images: built.2,
         page_images: built.3,
         manual_ready_at: built.0.manual_ready_at,
         object_bytes,
+    }
+}
+
+fn publish_db_url() -> String {
+    std::env::var("DATABASE_URL").expect("DATABASE_URL for sqlx::test")
+}
+
+fn assert_pages_equal(a: &[Page], b: &[Page]) {
+    assert_eq!(a.len(), b.len());
+    for (left, right) in a.iter().zip(b) {
+        assert_eq!(left.kit_id, right.kit_id);
+        assert_eq!(left.page_no, right.page_no);
+        assert_eq!(left.width_px, right.width_px);
+        assert_eq!(left.height_px, right.height_px);
+        assert_eq!(left.image_path, right.image_path);
     }
 }
 
@@ -172,7 +191,7 @@ async fn publish_writes_objects_and_rows(pool: PgPool) -> sqlx::Result<()> {
         root: store_dir.path().to_path_buf(),
     };
 
-    publish_with_store(&pool, &pool, &repo_root, kit_id, &store)
+    publish_with_store(&pool, &pool, &publish_db_url(), &repo_root, kit_id, &store)
         .await
         .unwrap();
 
@@ -194,12 +213,11 @@ async fn publish_writes_objects_and_rows(pool: PgPool) -> sqlx::Result<()> {
 #[sqlx::test(migrations = "../../crates/gunpla-db/migrations")]
 async fn kit_publish_lock_held_blocks_try_lock(pool: PgPool) -> sqlx::Result<()> {
     let kit_id = 9202_i64;
-    let kit_key = i32::try_from(kit_id).unwrap();
+    let lock_id = kit_publish_lock_id(kit_id);
 
     let mut conn1 = pool.acquire().await.unwrap();
-    sqlx::query("SELECT pg_advisory_lock($1, $2)")
-        .bind(KIT_PUBLISH_LOCK_NAMESPACE)
-        .bind(kit_key)
+    sqlx::query("SELECT pg_advisory_lock($1::bigint)")
+        .bind(lock_id)
         .execute(&mut *conn1)
         .await?;
 
@@ -210,9 +228,8 @@ async fn kit_publish_lock_held_blocks_try_lock(pool: PgPool) -> sqlx::Result<()>
             .unwrap()
     );
 
-    sqlx::query("SELECT pg_advisory_unlock($1, $2)")
-        .bind(KIT_PUBLISH_LOCK_NAMESPACE)
-        .bind(kit_key)
+    sqlx::query("SELECT pg_advisory_unlock($1::bigint)")
+        .bind(lock_id)
         .execute(&mut *conn1)
         .await?;
 
@@ -221,9 +238,8 @@ async fn kit_publish_lock_held_blocks_try_lock(pool: PgPool) -> sqlx::Result<()>
             .await
             .unwrap()
     );
-    sqlx::query("SELECT pg_advisory_unlock($1, $2)")
-        .bind(KIT_PUBLISH_LOCK_NAMESPACE)
-        .bind(kit_key)
+    sqlx::query("SELECT pg_advisory_unlock($1::bigint)")
+        .bind(lock_id)
         .execute(&mut *conn2)
         .await?;
 
@@ -241,7 +257,7 @@ async fn republish_deletes_stale_objects(pool: PgPool) -> sqlx::Result<()> {
         root: store_dir.path().to_path_buf(),
     };
 
-    publish_with_store(&pool, &pool, &repo_root, kit_id, &store)
+    publish_with_store(&pool, &pool, &publish_db_url(), &repo_root, kit_id, &store)
         .await
         .unwrap();
     let first = build_data(&pool, kit_id).await.unwrap().unwrap();
@@ -258,7 +274,7 @@ async fn republish_deletes_stale_objects(pool: PgPool) -> sqlx::Result<()> {
     ];
     replace_steps(&pool, kit_id, &steps).await.unwrap();
 
-    publish_with_store(&pool, &pool, &repo_root, kit_id, &store)
+    publish_with_store(&pool, &pool, &publish_db_url(), &repo_root, kit_id, &store)
         .await
         .unwrap();
     let second = build_data(&pool, kit_id).await.unwrap().unwrap();
@@ -285,7 +301,7 @@ async fn failed_upload_keeps_previous_version(pool: PgPool) -> sqlx::Result<()> 
         root: store_dir.path().to_path_buf(),
     };
 
-    publish_with_store(&pool, &pool, &repo_root, kit_id, &inner)
+    publish_with_store(&pool, &pool, &publish_db_url(), &repo_root, kit_id, &inner)
         .await
         .unwrap();
     let before = snapshot_published(&pool, &inner, kit_id).await;
@@ -298,7 +314,7 @@ async fn failed_upload_keeps_previous_version(pool: PgPool) -> sqlx::Result<()> 
         },
         2,
     );
-    let err = publish_with_store(&pool, &pool, &repo_root, kit_id, &failing)
+    let err = publish_with_store(&pool, &pool, &publish_db_url(), &repo_root, kit_id, &failing)
         .await
         .unwrap_err();
     let msg = format!("{err:#}");
@@ -308,6 +324,7 @@ async fn failed_upload_keeps_previous_version(pool: PgPool) -> sqlx::Result<()> 
     );
 
     let after = snapshot_published(&pool, &inner, kit_id).await;
+    assert_pages_equal(&after.pages, &before.pages);
     assert_eq!(
         serde_json::to_value(&after.steps).unwrap(),
         serde_json::to_value(&before.steps).unwrap()

@@ -6,13 +6,17 @@ use gunpla_store::{valid_key, Store};
 use serde::Deserialize;
 use serde_json::json;
 use sqlx::postgres::PgConnection;
-use sqlx::PgPool;
+use sqlx::{Connection, PgPool};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// First int key for `pg_advisory_lock(namespace, kit_id)`.
-pub const KIT_PUBLISH_LOCK_NAMESPACE: i32 = 0x675F_7075; // "g_pu"
+/// XOR mask for `pg_advisory_lock($1::bigint)`; combined with `kit_id` at runtime.
+pub const KIT_PUBLISH_LOCK_BASE: i64 = 0x675F_5F70_7562_6C69; // "g_publi"
+
+pub fn kit_publish_lock_id(kit_id: i64) -> i64 {
+    KIT_PUBLISH_LOCK_BASE ^ kit_id
+}
 
 pub fn crop_script(repo_root: &Path) -> PathBuf {
     repo_root.join("tools/steps/crop_steps.py")
@@ -181,46 +185,66 @@ async fn upload_cropped(
     Ok((step_images, page_images))
 }
 
-async fn delete_stale_keys_async(store: &dyn Store, stale: &[String]) {
+async fn object_key_still_referenced(pool: &PgPool, key: &str) -> anyhow::Result<bool> {
+  let referenced: bool = sqlx::query_scalar(
+        r#"
+        SELECT EXISTS (
+            SELECT 1 FROM step_images WHERE object_key = $1
+        ) OR EXISTS (
+            SELECT 1 FROM page_images WHERE object_key = $1
+        )
+        "#,
+    )
+    .bind(key)
+    .fetch_one(pool)
+    .await?;
+    Ok(referenced)
+}
+
+async fn delete_stale_keys_async(pool: &PgPool, store: &dyn Store, stale: &[String]) {
     for key in stale {
+        match object_key_still_referenced(pool, key).await {
+            Ok(true) => {
+                eprintln!("warning: skipping stale delete for {key}: object still referenced in database");
+                continue;
+            }
+            Ok(false) => {}
+            Err(e) => {
+                eprintln!("warning: skipping stale delete for {key}: {e:#}");
+                continue;
+            }
+        }
         if let Err(e) = store.delete(key).await {
             eprintln!("warning: failed to delete stale object {key}: {e:#}");
         }
     }
 }
 
-fn kit_lock_key(kit_id: i64) -> anyhow::Result<i32> {
-    i32::try_from(kit_id).context("kit_id out of range for publish advisory lock")
-}
-
 pub async fn try_acquire_kit_publish_lock(
     conn: &mut PgConnection,
     kit_id: i64,
 ) -> anyhow::Result<bool> {
-    let kit_key = kit_lock_key(kit_id)?;
-    let row: (bool,) = sqlx::query_as("SELECT pg_try_advisory_lock($1, $2)")
-        .bind(KIT_PUBLISH_LOCK_NAMESPACE)
-        .bind(kit_key)
+    let lock_id = kit_publish_lock_id(kit_id);
+    let row: (bool,) = sqlx::query_as("SELECT pg_try_advisory_lock($1::bigint)")
+        .bind(lock_id)
         .fetch_one(conn)
         .await?;
     Ok(row.0)
 }
 
 async fn acquire_kit_publish_lock(conn: &mut PgConnection, kit_id: i64) -> anyhow::Result<()> {
-    let kit_key = kit_lock_key(kit_id)?;
-    sqlx::query("SELECT pg_advisory_lock($1, $2)")
-        .bind(KIT_PUBLISH_LOCK_NAMESPACE)
-        .bind(kit_key)
+    let lock_id = kit_publish_lock_id(kit_id);
+    sqlx::query("SELECT pg_advisory_lock($1::bigint)")
+        .bind(lock_id)
         .execute(conn)
         .await?;
     Ok(())
 }
 
 async fn release_kit_publish_lock(conn: &mut PgConnection, kit_id: i64) -> anyhow::Result<()> {
-    let kit_key = kit_lock_key(kit_id)?;
-    sqlx::query("SELECT pg_advisory_unlock($1, $2)")
-        .bind(KIT_PUBLISH_LOCK_NAMESPACE)
-        .bind(kit_key)
+    let lock_id = kit_publish_lock_id(kit_id);
+    sqlx::query("SELECT pg_advisory_unlock($1::bigint)")
+        .bind(lock_id)
         .execute(conn)
         .await?;
     Ok(())
@@ -262,18 +286,21 @@ async fn publish_inner(
     )
     .await?;
 
-    delete_stale_keys_async(store, &stale).await;
+    delete_stale_keys_async(publish_pool, store, &stale).await;
     Ok(())
 }
 
 pub async fn publish_with_store(
     read_pool: &PgPool,
     publish_pool: &PgPool,
+    publish_database_url: &str,
     repo_root: &Path,
     kit_id: i64,
     store: &dyn Store,
 ) -> anyhow::Result<()> {
-    let mut lock_conn = publish_pool.acquire().await?;
+    let mut lock_conn = PgConnection::connect(publish_database_url)
+        .await
+        .context("connect publish lock session")?;
     acquire_kit_publish_lock(&mut lock_conn, kit_id).await?;
 
     let result = publish_inner(read_pool, publish_pool, repo_root, kit_id, store).await;
@@ -281,6 +308,7 @@ pub async fn publish_with_store(
     if let Err(e) = release_kit_publish_lock(&mut lock_conn, kit_id).await {
         eprintln!("warning: failed to release kit publish lock for {kit_id}: {e:#}");
     }
+    lock_conn.close().await?;
 
     result
 }
@@ -295,5 +323,13 @@ pub async fn run(read_pool: &PgPool, repo_root: &Path, kit_id: i64) -> anyhow::R
         gunpla_db::connect(&publish_url).await?
     };
     let store = gunpla_store::store_from_env()?;
-    publish_with_store(read_pool, &publish_pool, repo_root, kit_id, store.as_ref()).await
+    publish_with_store(
+        read_pool,
+        &publish_pool,
+        &publish_url,
+        repo_root,
+        kit_id,
+        store.as_ref(),
+    )
+    .await
 }
