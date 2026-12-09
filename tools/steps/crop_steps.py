@@ -38,12 +38,22 @@ def expand_clamp_box(box: dict, margin: float) -> dict:
     return {"x": x1, "y": y1, "w": nw, "h": nh}
 
 
-def _crop_rect(page: Image.Image, box: dict) -> Image.Image:
-    pw, ph = page.size
+def _pixel_rect(pw: int, ph: int, box: dict) -> tuple[int, int, int, int]:
     left = int(round(box["x"] * pw))
     top = int(round(box["y"] * ph))
     right = int(round((box["x"] + box["w"]) * pw))
     bottom = int(round((box["y"] + box["h"]) * ph))
+    if right <= left or bottom <= top:
+        raise ValueError(
+            "box maps to empty pixel rectangle "
+            f"({left}, {top}, {right}, {bottom}) on {pw}x{ph} page: {box!r}"
+        )
+    return left, top, right, bottom
+
+
+def _crop_rect(page: Image.Image, box: dict) -> Image.Image:
+    pw, ph = page.size
+    left, top, right, bottom = _pixel_rect(pw, ph, box)
     return page.crop((left, top, right, bottom))
 
 
@@ -114,33 +124,30 @@ def _load_page(path: Path) -> Image.Image:
 
 def process_manifest(out_dir: Path, manifest: dict) -> dict:
     pages_by_no = {int(p["page_no"]): p for p in manifest["pages"]}
-    page_cache: dict[int, Image.Image] = {}
-
-    def page_image(page_no: int) -> Image.Image:
+    steps_by_page: dict[int, list[dict]] = {}
+    for step in manifest["steps"]:
+        page_no = int(step["page_no"])
         if page_no not in pages_by_no:
             raise ValueError(f"step references unknown page_no {page_no}")
-        if page_no not in page_cache:
-            entry = pages_by_no[page_no]
-            page_cache[page_no] = _load_page(Path(entry["image_path"]))
-        return page_cache[page_no]
+        steps_by_page.setdefault(page_no, []).append(step)
 
     step_rows: list[dict] = []
-    for step in manifest["steps"]:
-        seq = int(step["seq"])
-        page_no = int(step["page_no"])
-        boxes = step["boxes"]
-        page = page_image(page_no)
-        cropped = crop_step(page, boxes)
-        row = _write_webp(out_dir, "steps", seq, cropped)
-        step_rows.append({"seq": seq, **row})
-
-    pages_with_steps = sorted({int(s["page_no"]) for s in manifest["steps"]})
     page_rows: list[dict] = []
-    for page_no in pages_with_steps:
-        page = resize_long_edge(page_image(page_no), PAGE_MAX_EDGE)
-        row = _write_webp(out_dir, "pages", page_no, page)
-        page_rows.append({"page_no": page_no, **row})
+    for page_no in sorted(steps_by_page):
+        page = _load_page(Path(pages_by_no[page_no]["image_path"]))
+        try:
+            for step in steps_by_page[page_no]:
+                seq = int(step["seq"])
+                cropped = crop_step(page, step["boxes"])
+                row = _write_webp(out_dir, "steps", seq, cropped)
+                step_rows.append({"seq": seq, **row})
+            page_out = resize_long_edge(page, PAGE_MAX_EDGE)
+            row = _write_webp(out_dir, "pages", page_no, page_out)
+            page_rows.append({"page_no": page_no, **row})
+        finally:
+            page.close()
 
+    step_rows.sort(key=lambda row: row["seq"])
     return {"steps": step_rows, "pages": page_rows}
 
 

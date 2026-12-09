@@ -49,6 +49,12 @@ def test_parts_stacked_vertically():
     assert out.height == h1 + h2
 
 
+def test_empty_pixel_crop_raises():
+    page = _page_image(size=(32, 32))
+    with pytest.raises(ValueError, match="empty pixel rectangle"):
+        crop_step(page, [{"x": 0.999, "y": 0.1, "w": 0.001, "h": 0.2}])
+
+
 def test_long_edge_capped():
     page = _page_image()
     full = [{"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}]
@@ -93,20 +99,22 @@ def test_manifest_roundtrip(tmp_path: Path, capsys):
     assert len(payload["pages"]) == 1
     assert payload["pages"][0]["page_no"] == 1
 
-    step_file = out_dir / payload["steps"][0]["file"]
-    page_file = out_dir / payload["pages"][0]["file"]
+    step_entry = payload["steps"][0]
+    page_entry = payload["pages"][0]
+    assert step_entry["file"] == f"steps/{step_entry['seq']}-{step_entry['hash8']}.webp"
+    assert page_entry["file"] == f"pages/{page_entry['page_no']}-{page_entry['hash8']}.webp"
+
+    step_file = out_dir / step_entry["file"]
+    page_file = out_dir / page_entry["file"]
     assert step_file.is_file()
     assert page_file.is_file()
-    assert payload["steps"][0]["file"].startswith("steps/")
-    assert payload["pages"][0]["file"].startswith("pages/")
 
-    for entry, path in (
-        (payload["steps"][0], step_file),
-        (payload["pages"][0], page_file),
-    ):
+    for entry, path in ((step_entry, step_file), (page_entry, page_file)):
         digest = hashlib.sha256(path.read_bytes()).hexdigest()[:8]
         assert entry["hash8"] == digest
-        assert entry["width"] > 0 and entry["height"] > 0
+        with Image.open(path) as img:
+            assert img.format == "WEBP"
+            assert img.size == (entry["width"], entry["height"])
 
 
 def test_step_missing_page_errors(tmp_path: Path, capsys):
