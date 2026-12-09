@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useState, useEffect, useRef } from "react";
+import { apiBase } from "../lib/api";
 import { hasMoreItems, shouldApplyFetchResult } from "../lib/kitsUi";
 
 interface Kit {
@@ -27,11 +28,6 @@ interface KitsListResponse {
   page: number;
   per_page: number;
 }
-
-const apiBase = () =>
-  process.env.NEXT_PUBLIC_API_URL ||
-  process.env.API_URL ||
-  "http://localhost:8080";
 
 const displayTitle = (kit: Kit) => kit.name_en ?? kit.name;
 

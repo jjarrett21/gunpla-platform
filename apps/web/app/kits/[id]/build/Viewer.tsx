@@ -32,9 +32,10 @@ export function Viewer({
   const router = useRouter();
   const kitId = build.kit.id;
   const total = build.steps.length;
-  const [step, setStep] = useState(initialStep);
+  const [selectedStep, setStep] = useState(initialStep);
+  const step = Math.min(selectedStep, total);
   const [pageOpen, setPageOpen] = useState(false);
-  const [imgFailed, setImgFailed] = useState(false);
+  const [failedImageUrl, setFailedImageUrl] = useState<string>();
   const [imgKey, setImgKey] = useState(0);
   const swipeStart = useRef<{ x: number; y: number } | null>(null);
   const swipePointerId = useRef<number | null>(null);
@@ -65,14 +66,13 @@ export function Viewer({
       if (overlayActiveRef.current) {
         return;
       }
-      const clamped =
-        next < 1 ? 1 : next > total ? total : next;
-      setStep(clamped);
-      setImgFailed(false);
-      router.replace(`/kits/${kitId}/build?step=${clamped}`);
-      saveProgress(kitId, clamped - 1);
+      setStep(next);
+      setFailedImageUrl(undefined);
+      const url = new URL(window.location.href);
+      url.searchParams.set("step", String(next));
+      window.history.replaceState(null, "", url);
     },
-    [kitId, router, total],
+    [],
   );
 
   const goPrev = useCallback(() => {
@@ -93,6 +93,12 @@ export function Viewer({
       wholePageBtnRef.current?.focus();
     });
   }, []);
+
+  useEffect(() => {
+    if (step > 0) {
+      saveProgress(kitId, step - 1);
+    }
+  }, [kitId, step]);
 
   useEffect(() => {
     for (const n of preloadTargets(step, total)) {
@@ -242,29 +248,30 @@ export function Viewer({
 
         <div
           ref={stageRef}
-          className="relative min-h-0 flex-1 flex items-center justify-center px-2"
+          className="relative min-h-0 flex-1 flex items-center justify-center px-2 touch-none"
           onPointerDown={onPointerDown}
           onPointerUp={onPointerUp}
           onPointerCancel={onPointerCancel}
           onLostPointerCapture={onLostPointerCapture}
         >
-          {current && !imgFailed ? (
+          {current && failedImageUrl !== current.image_url ? (
             <img
               key={imgKey}
               src={current.image_url}
-              alt={`Step ${current.step_no}`}
-              className="max-h-full max-w-full object-contain select-none touch-none"
+              alt={`Step ${step} of ${total}`}
+              className="max-h-full max-w-full object-contain select-none"
               draggable={false}
-              onError={() => setImgFailed(true)}
+              onError={() => setFailedImageUrl(current.image_url)}
             />
-          ) : current && imgFailed ? (
+          ) : current ? (
             <button
               type="button"
               className="px-6 py-4 text-center text-white/90 hover:text-white"
               data-viewer-control
               onClick={() => {
-                setImgFailed(false);
+                setFailedImageUrl(undefined);
                 setImgKey((k) => k + 1);
+                router.refresh();
               }}
             >
               Couldn&apos;t load this step — tap to retry
@@ -324,7 +331,7 @@ export function Viewer({
         <button
           ref={overlayRef}
           type="button"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/95 p-4 [container-type:size]"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/95 p-4 [container-type:size] [touch-action:pinch-zoom]"
           onClick={closeWholePage}
           aria-label="Close whole page view"
         >

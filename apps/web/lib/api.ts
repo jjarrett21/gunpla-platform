@@ -1,6 +1,6 @@
-const apiBase = () =>
-  process.env.NEXT_PUBLIC_API_URL ||
+export const apiBase = () =>
   process.env.API_URL ||
+  process.env.NEXT_PUBLIC_API_URL ||
   "http://localhost:8080";
 
 export class KitNotFoundError extends Error {
