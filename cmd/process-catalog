@@ -37,6 +37,8 @@ export DATABASE_URL="${DATABASE_URL:-postgres:///gunpla_catalog}"
 
 cd "${ROOT}" || exit 1
 
+mkdir -p "${ROOT}/data" "${ROOT}/data/catalog-logs"
+
 SCRAPER="${ROOT}/target/release/gunpla-scraper"
 
 echo "building release gunpla-scraper…" >&2
@@ -50,52 +52,106 @@ if [[ -n "${LIMIT}" ]]; then
   pending_args+=(--limit "${LIMIT}")
 fi
 
-KITS=()
-while IFS= read -r line; do
-  [[ -z "${line}" ]] && continue
-  KITS+=("${line}")
-done < <("${SCRAPER}" "${pending_args[@]}" 2>"${ROOT}/data/catalog-pending.err")
-pending_status=$?
-if [[ ${pending_status} -ne 0 ]]; then
-  cat "${ROOT}/data/catalog-pending.err" >&2
-  exit "${pending_status}"
+pending_err="${ROOT}/data/catalog-pending.err"
+ids=""
+if ! ids=$("${SCRAPER}" "${pending_args[@]}" 2>"${pending_err}"); then
+  cat "${pending_err}" >&2
+  echo "pending failed" >&2
+  exit 1
 fi
 
-if [[ ${DRY_RUN} -eq 1 ]]; then
-  for id in "${KITS[@]}"; do
-    printf '%s\n' "${id}"
-  done
+trimmed_ids="${ids//[$'\t\r']/}"
+trimmed_ids="${trimmed_ids//[$'\n']/}"
+if [[ -z "${trimmed_ids}" ]]; then
+  echo "no pending kits" >&2
   exit 0
 fi
 
-mkdir -p "${ROOT}/data/catalog-logs"
-touch "${ROOT}/data/catalog-run.tsv"
+if [[ ${DRY_RUN} -eq 1 ]]; then
+  printf '%s\n' "${ids}"
+  exit 0
+fi
+
+if ! touch "${ROOT}/data/catalog-run.tsv" 2>/dev/null; then
+  echo "error: cannot write ${ROOT}/data/catalog-run.tsv" >&2
+  exit 1
+fi
+
+bucket_unsets=(-u PUBLISH_DATABASE_URL)
+bucket_name=""
+while IFS= read -r bucket_name; do
+  [[ -z "${bucket_name}" ]] && continue
+  bucket_unsets+=(-u "${bucket_name}")
+done <<EOF
+$(env | sed -n 's/^\(BUCKET_[^=]*\)=.*/\1/p')
+EOF
 
 count_steps() {
   local kit_id="$1"
+  local log="$2"
+  local psql_err
+  psql_err="$(mktemp "${TMPDIR:-/tmp}/catalog-psql.XXXXXX")"
   local n
-  n="$(psql "${DATABASE_URL}" -tAc "SELECT COUNT(DISTINCT seq) FROM steps WHERE kit_id = ${kit_id}" 2>/dev/null || true)"
+  if ! n=$(psql "${DATABASE_URL}" -tAc "SELECT COUNT(DISTINCT seq) FROM steps WHERE kit_id = ${kit_id}" 2>"${psql_err}"); then
+    {
+      echo "psql step count failed for kit ${kit_id}:"
+      cat "${psql_err}"
+    } >>"${log}"
+    rm -f "${psql_err}"
+    echo '?'
+    return 1
+  fi
+  rm -f "${psql_err}"
   n="${n//[[:space:]]/}"
   if [[ -z "${n}" ]]; then
-    echo 0
-  else
-    echo "${n}"
+    echo "psql returned empty step count for kit ${kit_id}" >>"${log}"
+    echo '?'
+    return 1
+  fi
+  echo "${n}"
+}
+
+append_tsv() {
+  local line="$1"
+  local kit_id="$2"
+  if ! printf '%s\n' "${line}" >>"${ROOT}/data/catalog-run.tsv"; then
+    echo "error: failed to append TSV for kit ${kit_id}" >&2
+    exit 1
   fi
 }
 
-for id in "${KITS[@]}"; do
+append_review() {
+  local kit_id="$1"
+  if ! echo "${kit_id}" >>"${ROOT}/data/catalog-review.txt"; then
+    echo "error: failed to append catalog-review for kit ${kit_id}" >&2
+    exit 1
+  fi
+}
+
+maybe_add_review() {
+  local kit_id="$1"
+  local steps="$2"
+  if [[ "${steps}" =~ ^[0-9]+$ ]] && [[ "${steps}" -lt 3 ]]; then
+    append_review "${kit_id}"
+  fi
+}
+
+while IFS= read -r id; do
+  [[ -z "${id}" ]] && continue
   log="${ROOT}/data/catalog-logs/${id}.log"
+  if ! : >>"${log}" 2>/dev/null; then
+    echo "error: cannot write log for kit ${id}: ${log}" >&2
+    exit 1
+  fi
   : >"${log}"
   stage_failed=""
 
-  if "${SCRAPER}" pages --kit "${id}" >>"${log}" 2>&1; then
-    if "${SCRAPER}" steps --kit "${id}" >>"${log}" 2>&1; then
+  if env "${bucket_unsets[@]}" "${SCRAPER}" pages --kit "${id}" >>"${log}" 2>&1; then
+    if env "${bucket_unsets[@]}" "${SCRAPER}" steps --kit "${id}" >>"${log}" 2>&1; then
       if "${SCRAPER}" publish --kit "${id}" >>"${log}" 2>&1; then
-        steps="$(count_steps "${id}")"
-        printf '%s\tok\t%s\n' "${id}" "${steps}" >>"${ROOT}/data/catalog-run.tsv"
-        if [[ "${steps}" -lt 3 ]]; then
-          echo "${id}" >>"${ROOT}/data/catalog-review.txt"
-        fi
+        steps="$(count_steps "${id}" "${log}")"
+        append_tsv "${id}"$'\t'"ok"$'\t'"${steps}" "${id}"
+        maybe_add_review "${id}" "${steps}"
         continue
       else
         stage_failed="publish"
@@ -107,6 +163,8 @@ for id in "${KITS[@]}"; do
     stage_failed="pages"
   fi
 
-  steps="$(count_steps "${id}")"
-  printf '%s\t%s-failed\t%s\n' "${id}" "${stage_failed}" "${steps}" >>"${ROOT}/data/catalog-run.tsv"
-done
+  steps="$(count_steps "${id}" "${log}")"
+  append_tsv "${id}"$'\t'"${stage_failed}"-failed$'\t'"${steps}" "${id}"
+done <<EOF
+${ids}
+EOF

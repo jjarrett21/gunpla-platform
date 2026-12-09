@@ -197,13 +197,13 @@ pub async fn run(
     opts: PagesOpts,
     repo_root: &Path,
 ) -> anyhow::Result<()> {
+    let single_kit = opts.kit_id.is_some();
     let kits = if let Some(id) = opts.kit_id {
         let Some(kit) = get_kit(pool, id).await? else {
             bail!("kit {id} not found");
         };
         if kit.pdf_url.is_none() {
-            println!("no manual");
-            return Ok(());
+            bail!("no manual for kit {id}");
         }
         vec![kit]
     } else {
@@ -212,7 +212,10 @@ pub async fn run(
     };
 
     for kit in kits {
-        if let Err(e) = process_kit(pool, fetcher, repo_root, &kit).await {
+        let result = process_kit(pool, fetcher, repo_root, &kit, single_kit).await;
+        if single_kit {
+            result?;
+        } else if let Err(e) = result {
             eprintln!("pages failed for kit {}: {e:#}", kit.id);
         }
     }
@@ -224,10 +227,14 @@ async fn process_kit(
     fetcher: &Fetcher,
     repo_root: &Path,
     kit: &Kit,
+    strict: bool,
 ) -> anyhow::Result<()> {
     let pdf_url = match &kit.pdf_url {
         Some(url) => url.clone(),
         None => {
+            if strict {
+                bail!("no manual for kit {}", kit.id);
+            }
             println!("no manual");
             return Ok(());
         }
@@ -237,6 +244,9 @@ async fn process_kit(
     let pdf_path = repo_root.join(&pdf_rel);
 
     if !ensure_pdf(fetcher, &pdf_url, &pdf_path).await? {
+        if strict {
+            bail!("pdf missing for kit {}", kit.id);
+        }
         let mut cleared = kit.clone();
         cleared.pdf_url = None;
         upsert_kit(pool, &cleared).await?;

@@ -1,5 +1,5 @@
 use anyhow::Context;
-use gunpla_db::connect;
+use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
 
 pub fn catalog_database_url_from(
@@ -24,9 +24,17 @@ pub async fn pending_kit_ids(pool: &PgPool, limit: i64) -> anyhow::Result<Vec<i6
     Ok(kits.into_iter().map(|k| k.id).collect())
 }
 
+pub async fn connect_query_only(url: &str) -> anyhow::Result<PgPool> {
+    PgPoolOptions::new()
+        .max_connections(1)
+        .connect(url)
+        .await
+        .context("connect to database")
+}
+
 pub async fn run(limit: i64) -> anyhow::Result<()> {
     let url = catalog_database_url()?;
-    let pool = connect(&url).await?;
+    let pool = connect_query_only(&url).await?;
     let ids = pending_kit_ids(&pool, limit).await?;
     for id in ids {
         println!("{id}");

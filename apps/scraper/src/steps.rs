@@ -229,6 +229,7 @@ async fn kits_with_pages(pool: &PgPool, limit: i64) -> anyhow::Result<Vec<Kit>> 
 }
 
 pub async fn run(pool: &PgPool, opts: StepsOpts, repo_root: &Path) -> anyhow::Result<()> {
+    let single_kit = opts.kit_id.is_some();
     let kits = if let Some(id) = opts.kit_id {
         let Some(kit) = get_kit(pool, id).await? else {
             bail!("kit {id} not found");
@@ -240,7 +241,12 @@ pub async fn run(pool: &PgPool, opts: StepsOpts, repo_root: &Path) -> anyhow::Re
     };
 
     for kit in kits {
-        process_kit(pool, repo_root, &kit, opts.detector).await?;
+        let result = process_kit(pool, repo_root, &kit, opts.detector, single_kit).await;
+        if single_kit {
+            result?;
+        } else if let Err(e) = result {
+            eprintln!("steps failed for kit {}: {e:#}", kit.id);
+        }
     }
     Ok(())
 }
@@ -250,9 +256,13 @@ async fn process_kit(
     repo_root: &Path,
     kit: &Kit,
     detector: Detector,
+    strict: bool,
 ) -> anyhow::Result<()> {
     let pages = pages_for_kit(pool, kit.id).await?;
     if pages.is_empty() {
+        if strict {
+            bail!("no pages for kit {}", kit.id);
+        }
         println!("no pages for kit {}", kit.id);
         return Ok(());
     }
