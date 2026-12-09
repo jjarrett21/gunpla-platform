@@ -90,6 +90,8 @@ pub async fn run<S: PageSource>(src: &S, pool: &PgPool, opts: CrawlOpts) -> anyh
                 pdf_url: detail.pdf_url,
                 page_count: None,
                 crawled_at: Utc::now(),
+                manual_ready_at: None,
+                has_manual: false,
             };
 
             upsert_kit(pool, &kit).await?;

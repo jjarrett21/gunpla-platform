@@ -61,6 +61,8 @@ pub fn parse_detector_output(
         .into_values()
         .map(|r| Step {
             kit_id,
+            seq: 0,
+            part: 0,
             step_no: r.step_no,
             page_no,
             x: r.x,
@@ -221,6 +223,11 @@ async fn process_kit(
                 add_page(page.page_no, &run_claude_detector(path)?)?;
             }
         }
+    }
+
+    for (seq, step) in all_steps.iter_mut().enumerate() {
+        step.seq = seq as i32;
+        step.part = 0;
     }
 
     replace_steps(pool, kit.id, &all_steps).await?;

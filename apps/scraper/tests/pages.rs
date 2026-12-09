@@ -69,6 +69,8 @@ async fn skips_kit_without_pdf(pool: PgPool) -> sqlx::Result<()> {
         pdf_url: None,
         page_count: None,
         crawled_at: Utc::now(),
+        manual_ready_at: None,
+        has_manual: false,
     };
     upsert_kit(&pool, &kit).await.unwrap();
 

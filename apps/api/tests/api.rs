@@ -26,6 +26,8 @@ fn sample_kit(id: i64, name: &str, name_en: Option<&str>, is_gunpla: bool) -> Ki
         pdf_url: Some(format!("https://manual.bandai-hobby.net/pdf/{id}.pdf")),
         page_count: None,
         crawled_at: Utc::now(),
+        manual_ready_at: None,
+        has_manual: false,
     }
 }
 
