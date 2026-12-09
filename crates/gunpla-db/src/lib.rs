@@ -430,12 +430,6 @@ async fn replace_kit_pages_tx(
         .execute(&mut **tx)
         .await?;
     }
-    let count = pages.len() as i64;
-    sqlx::query("UPDATE kits SET page_count = $2 WHERE id = $1")
-        .bind(kit_id)
-        .bind(count)
-        .execute(&mut **tx)
-        .await?;
     Ok(())
 }
 

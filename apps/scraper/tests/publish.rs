@@ -16,6 +16,35 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tempfile::{tempdir, TempDir};
 
+#[test]
+fn publish_rejects_target_url_without_complete_bucket_settings() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_gunpla-scraper"))
+        .args(["publish", "--kit", "1"])
+        .env_clear()
+        .env("DATABASE_URL", "invalid-url")
+        .env("PUBLISH_DATABASE_URL", "postgres:///gunpla_catalog")
+        .env("BUCKET_NAME", "")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("BUCKET_NAME"), "{stderr}");
+}
+
+#[test]
+fn publish_rejects_bucket_settings_without_target_url() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_gunpla-scraper"))
+        .args(["publish", "--kit", "1"])
+        .env_clear()
+        .env("DATABASE_URL", "invalid-url")
+        .env("BUCKET_REGION", "")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("PUBLISH_DATABASE_URL is required"), "{stderr}");
+}
+
 fn sample_kit(id: i64) -> Kit {
     Kit {
         id,
@@ -270,9 +299,9 @@ async fn publish_blocks_while_kit_lock_held_externally(pool: PgPool) -> sqlx::Re
 }
 
 #[sqlx::test(migrations = "../../crates/gunpla-db/migrations")]
-async fn republish_deletes_stale_objects(pool: PgPool) -> sqlx::Result<()> {
+async fn republish_retains_stale_objects(pool: PgPool) -> sqlx::Result<()> {
     let kit_id = 9105_i64;
-    let _seed = seed_publishable_kit(&pool, kit_id).await;
+    let seed = seed_publishable_kit(&pool, kit_id).await;
     let repo_root = repo_root();
 
     let store_dir = tempdir().unwrap();
@@ -288,14 +317,10 @@ async fn republish_deletes_stale_objects(pool: PgPool) -> sqlx::Result<()> {
         .2
         .iter()
         .map(|i| i.object_key.clone())
+        .chain(first.3.iter().map(|i| i.object_key.clone()))
         .collect();
 
-    let steps = vec![
-        step(kit_id, 0, 1, 1, 0.55),
-        step(kit_id, 1, 1, 2, 0.05),
-        step(kit_id, 2, 1, 3, 0.75),
-    ];
-    replace_steps(&pool, kit_id, &steps).await.unwrap();
+    write_test_page(&seed.page_path, [50, 100, 150, 255]).await;
 
     publish_with_store(&pool, &pool, &repo_root, kit_id, &store)
         .await
@@ -305,10 +330,12 @@ async fn republish_deletes_stale_objects(pool: PgPool) -> sqlx::Result<()> {
         .2
         .iter()
         .map(|i| i.object_key.clone())
+        .chain(second.3.iter().map(|i| i.object_key.clone()))
         .collect();
-    assert_ne!(keys_before, keys_after);
-    for removed in keys_before.difference(&keys_after) {
-        assert!(store.get(removed).await.unwrap().is_none());
+    assert_eq!(keys_before.len(), 4);
+    assert!(keys_before.is_disjoint(&keys_after));
+    for stale in &keys_before {
+        assert!(store.get(stale).await.unwrap().is_some(), "{stale}");
     }
     Ok(())
 }

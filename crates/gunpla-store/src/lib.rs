@@ -77,14 +77,28 @@ pub struct S3Store {
     bucket: Bucket,
 }
 
+const BUCKET_VARS: [&str; 5] = [
+    "BUCKET_NAME",
+    "BUCKET_ENDPOINT",
+    "BUCKET_ACCESS_KEY_ID",
+    "BUCKET_SECRET_ACCESS_KEY",
+    "BUCKET_REGION",
+];
+
+fn bucket_var(name: &str) -> anyhow::Result<String> {
+    std::env::var(name)
+        .ok()
+        .filter(|value| !value.is_empty())
+        .with_context(|| format!("{name} must be set and non-empty"))
+}
+
 impl S3Store {
     pub fn from_env() -> anyhow::Result<Self> {
-        let name = std::env::var("BUCKET_NAME").context("BUCKET_NAME")?;
-        let endpoint = std::env::var("BUCKET_ENDPOINT").context("BUCKET_ENDPOINT")?;
-        let access_key = std::env::var("BUCKET_ACCESS_KEY_ID").context("BUCKET_ACCESS_KEY_ID")?;
-        let secret_key =
-            std::env::var("BUCKET_SECRET_ACCESS_KEY").context("BUCKET_SECRET_ACCESS_KEY")?;
-        let region_name = std::env::var("BUCKET_REGION").context("BUCKET_REGION")?;
+        let name = bucket_var("BUCKET_NAME")?;
+        let endpoint = bucket_var("BUCKET_ENDPOINT")?;
+        let access_key = bucket_var("BUCKET_ACCESS_KEY_ID")?;
+        let secret_key = bucket_var("BUCKET_SECRET_ACCESS_KEY")?;
+        let region_name = bucket_var("BUCKET_REGION")?;
 
         let region = Region::Custom {
             region: region_name,
@@ -143,23 +157,14 @@ fn default_fs_root() -> PathBuf {
 }
 
 pub fn store_from_env() -> anyhow::Result<Box<dyn Store>> {
-    let bucket_vars = [
-        "BUCKET_NAME",
-        "BUCKET_ENDPOINT",
-        "BUCKET_ACCESS_KEY_ID",
-        "BUCKET_SECRET_ACCESS_KEY",
-        "BUCKET_REGION",
-    ];
-    let all_set = bucket_vars.iter().all(|v| std::env::var(v).is_ok());
-    if all_set {
+    let missing: Vec<&str> = BUCKET_VARS
+        .into_iter()
+        .filter(|name| bucket_var(name).is_err())
+        .collect();
+    if missing.is_empty() {
         return Ok(Box::new(S3Store::from_env()?));
     }
-    let missing: Vec<&str> = bucket_vars
-        .iter()
-        .copied()
-        .filter(|name| std::env::var(name).is_err())
-        .collect();
-    if missing.len() < bucket_vars.len() {
+    if missing.len() < BUCKET_VARS.len() {
         eprintln!(
             "warning: incomplete BUCKET_* configuration (missing: {}); using filesystem store",
             missing.join(", ")

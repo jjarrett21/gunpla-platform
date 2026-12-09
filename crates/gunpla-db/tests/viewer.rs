@@ -53,7 +53,9 @@ fn step_image(kit_id: i64, seq: i32, key: &str) -> StepImage {
 #[sqlx::test(migrations = "./migrations")]
 async fn publish_sets_ready_with_three_steps(pool: PgPool) -> sqlx::Result<()> {
     let kit_id = 9001_i64;
-    upsert_kit(&pool, &sample_kit(kit_id)).await.unwrap();
+    let mut kit = sample_kit(kit_id);
+    kit.page_count = Some(84);
+    upsert_kit(&pool, &kit).await.unwrap();
 
     let steps = vec![
         step(kit_id, 2, 0, 2, 3),
@@ -72,6 +74,7 @@ async fn publish_sets_ready_with_three_steps(pool: PgPool) -> sqlx::Result<()> {
 
     let built = build_data(&pool, kit_id).await.unwrap().expect("ready kit");
     assert!(built.0.has_manual);
+    assert_eq!(built.0.page_count, Some(84));
     assert_eq!(built.1.len(), 3);
     assert_eq!(built.1[0].seq, 0);
     assert_eq!(built.1[1].seq, 1);
