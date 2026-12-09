@@ -15,6 +15,10 @@ from pathlib import Path
 
 from PIL import Image
 
+# Inputs are our own renders of Bandai manual PDFs, some pages render past Pillow's
+# 179 MP bomb guard (kit 13: 189 MP). Keep a guard, just a higher one.
+Image.MAX_IMAGE_PIXELS = 600_000_000
+
 STEP_MAX_EDGE = 1200
 PAGE_MAX_EDGE = 2000
 WEBP_QUALITY = 75

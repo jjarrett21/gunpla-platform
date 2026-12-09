@@ -157,3 +157,8 @@ def test_zero_area_box_errors(tmp_path: Path, capsys):
     with pytest.raises(SystemExit) as exc:
         crop_main([str(out_dir)], stdin=json.dumps(manifest))
     assert exc.value.code != 0
+
+def test_large_render_pages_allowed():
+    import crop_steps
+
+    assert crop_steps.Image.MAX_IMAGE_PIXELS >= 200_000_000
