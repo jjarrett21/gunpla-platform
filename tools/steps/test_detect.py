@@ -22,6 +22,11 @@ RUNS_BEST = Path(
 RUNS_LAST = Path(
     "/Users/jamesjarrett/projects/gunpla-platform/tools/steps/runs/panel/weights/last.pt"
 )
+DETECTOR_METADATA_KEYS = frozenset({"printed", "source"})
+
+
+def without_detector_metadata(boxes: list[dict]) -> list[dict]:
+    return [{k: v for k, v in box.items() if k not in DETECTOR_METADATA_KEYS} for box in boxes]
 
 
 def resolve_weights_for_tests() -> Path | None:
@@ -174,9 +179,9 @@ def test_missing_weights_falls_back(tmp_path: Path):
     cold_page2 = run_detect(directory / "2.png", env=blocked)
     warm_page3 = run_detect(directory / "3.png", env=blocked)
     warm_page2 = run_detect(directory / "2.png", env=blocked)
-    assert cold_page2 == golden["page2"]
-    assert warm_page3 == golden["page3"]
-    assert warm_page2 == golden["page2"]
+    assert without_detector_metadata(cold_page2) == golden["page2"]
+    assert without_detector_metadata(warm_page3) == golden["page3"]
+    assert without_detector_metadata(warm_page2) == golden["page2"]
 
     cold_page3_cache = tmp_path / "cold-page3-cache"
     cold_page3_cache.mkdir()
@@ -184,7 +189,7 @@ def test_missing_weights_falls_back(tmp_path: Path):
         "GUNPLA_PANEL_WEIGHTS": "/nonexistent/panel-yolo11s.pt",
         "TMPDIR": str(cold_page3_cache),
     }
-    assert run_detect(directory / "3.png", env=cold_first) == golden["page3"]
+    assert without_detector_metadata(run_detect(directory / "3.png", env=cold_first)) == golden["page3"]
 
 
 def test_yolo_import_failure_falls_back_to_cv(tmp_path: Path):
@@ -221,7 +226,7 @@ def test_yolo_import_failure_falls_back_to_cv(tmp_path: Path):
         env=env,
     )
     assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout) == golden["page2"]
+    assert without_detector_metadata(json.loads(result.stdout)) == golden["page2"]
 
 
 def test_detect_imports_on_read_only_source(tmp_path: Path):
@@ -326,6 +331,32 @@ def test_cli_stdout_is_pure_json(tmp_path: Path):
     payload = json.loads(result.stdout.decode())
     assert isinstance(payload, list)
     assert len(payload) > 0
+
+def test_boxes_report_printed_and_source():
+    image = ROOT / "data/pages/5545/7.png"
+    if not image.is_file():
+        pytest.skip(f"missing {image}")
+    steps = run_detect(image)
+    for box in steps:
+        assert isinstance(box["printed"], bool)
+        assert box["source"] in {"yolo", "cv"}
+    printed_boxes = [box for box in steps if 801 <= box["step_no"] <= 808]
+    assert printed_boxes
+    assert all(box["printed"] is True for box in printed_boxes)
+
+
+def test_generated_numbers_not_printed():
+    image = ROOT / "data/pages/67/2.png"
+    if not image.is_file():
+        pytest.skip(f"missing {image}")
+    steps = run_detect(
+        image,
+        env={"GUNPLA_PANEL_WEIGHTS": "/nonexistent/x.pt"},
+    )
+    assert steps
+    assert all(box["source"] == "cv" for box in steps)
+    assert all(box["printed"] is False for box in steps)
+
 
 def test_multiple_pages_print_one_json_line_each():
     pages = [ROOT / f"data/pages/67/{n}.png" for n in (1, 2, 3)]
