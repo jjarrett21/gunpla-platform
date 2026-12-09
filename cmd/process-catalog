@@ -1,0 +1,226 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+
+LIMIT=""
+DRY_RUN=0
+STEPS=''
+
+usage() {
+  echo "usage: process-catalog [--limit N] [--dry-run]" >&2
+  exit 1
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --limit)
+      [[ $# -lt 2 ]] && usage
+      LIMIT="$2"
+      shift 2
+      ;;
+    --dry-run)
+      DRY_RUN=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      ;;
+    *)
+      echo "unknown argument: $1" >&2
+      usage
+      ;;
+  esac
+done
+
+export DATABASE_URL="${DATABASE_URL:-postgres:///gunpla_catalog}"
+
+if [[ -n "${PUBLISH_DATABASE_URL+x}" && -z "${PUBLISH_DATABASE_URL}" ]]; then
+  echo "PUBLISH_DATABASE_URL is set but empty" >&2
+  exit 1
+fi
+
+pub_url="${PUBLISH_DATABASE_URL-}"
+unset PUBLISH_DATABASE_URL
+
+bucket_env=()
+while IFS= read -r bucket_name; do
+  [[ "${bucket_name}" == BUCKET_* ]] || continue
+  bucket_env+=("${bucket_name}=${!bucket_name}")
+  unset "${bucket_name}"
+done <<EOF
+$(compgen -e)
+EOF
+
+with_publish_url() (
+  if [[ -n "${pub_url}" ]]; then
+    export PUBLISH_DATABASE_URL="${pub_url}"
+  fi
+  exec "$@"
+)
+
+with_publish_env() (
+  for assignment in ${bucket_env[@]+"${bucket_env[@]}"}; do
+    export "${assignment}"
+  done
+  with_publish_url "$@"
+)
+
+fail_write() {
+  local kit_id="$1"
+  local what="$2"
+  echo "error: failed to write ${what} for kit ${kit_id}" >&2
+  exit 1
+}
+
+log_append() {
+  local kit_id="$1"
+  local log="$2"
+  shift 2
+  if ! printf '%s\n' "$@" >>"${log}"; then
+    fail_write "${kit_id}" "kit log (diagnostic)"
+  fi
+}
+
+require_writable_log() {
+  local kit_id="$1"
+  local log="$2"
+  if [[ ! -w "${log}" ]]; then
+    fail_write "${kit_id}" "kit log"
+  fi
+}
+
+cd "${ROOT}" || exit 1
+
+mkdir -p "${ROOT}/data" "${ROOT}/data/catalog-logs"
+
+SCRAPER="${ROOT}/target/release/gunpla-scraper"
+
+echo "building release gunpla-scraper…" >&2
+if ! cargo build --release -p gunpla-scraper >&2; then
+  echo "cargo build failed" >&2
+  exit 1
+fi
+
+pending_args=(pending)
+if [[ -n "${LIMIT}" ]]; then
+  pending_args+=(--limit "${LIMIT}")
+fi
+
+pending_err="${ROOT}/data/catalog-pending.err"
+ids=""
+if ! ids=$(with_publish_url "${SCRAPER}" "${pending_args[@]}" 2>"${pending_err}"); then
+  cat "${pending_err}" >&2
+  echo "pending failed" >&2
+  exit 1
+fi
+
+trimmed_ids="${ids//[$'\t\r']/}"
+trimmed_ids="${trimmed_ids//[$'\n']/}"
+if [[ -z "${trimmed_ids}" ]]; then
+  echo "no pending kits" >&2
+  exit 0
+fi
+
+if [[ ${DRY_RUN} -eq 1 ]]; then
+  printf '%s\n' "${ids}"
+  exit 0
+fi
+
+if ! touch "${ROOT}/data/catalog-run.tsv" 2>/dev/null; then
+  echo "error: cannot write ${ROOT}/data/catalog-run.tsv" >&2
+  exit 1
+fi
+
+count_steps() {
+  local kit_id="$1"
+  local log="$2"
+  local psql_err
+  psql_err="$(mktemp "${TMPDIR:-/tmp}/catalog-psql.XXXXXX")"
+  local n
+  local psql_status=0
+  n=$(psql -X "${DATABASE_URL}" -tAc "SELECT COUNT(DISTINCT seq) FROM steps WHERE kit_id = ${kit_id}" 2>"${psql_err}") || psql_status=$?
+  if [[ ${psql_status} -ne 0 ]]; then
+    log_append "${kit_id}" "${log}" "psql step count failed for kit ${kit_id}:" "$(cat "${psql_err}")"
+    rm -f "${psql_err}"
+    STEPS='?'
+    return 1
+  fi
+  rm -f "${psql_err}"
+  if [[ ! "${n}" =~ ^[[:space:]]*[0-9]+[[:space:]]*$ ]]; then
+    log_append "${kit_id}" "${log}" \
+      "psql step count invalid for kit ${kit_id} (expected single integer):" \
+      "stdout: ${n}"
+    STEPS='?'
+    return 1
+  fi
+  n="${n//[[:space:]]/}"
+  STEPS="${n}"
+}
+
+append_tsv() {
+  local line="$1"
+  local kit_id="$2"
+  if ! printf '%s\n' "${line}" >>"${ROOT}/data/catalog-run.tsv"; then
+    echo "error: failed to append TSV for kit ${kit_id}" >&2
+    exit 1
+  fi
+}
+
+append_review() {
+  local kit_id="$1"
+  local status="${2-}"
+  if ! printf '%s\n' "${kit_id}${status:+$'\t'${status}}" >>"${ROOT}/data/catalog-review.txt"; then
+    echo "error: failed to append catalog-review for kit ${kit_id}" >&2
+    exit 1
+  fi
+}
+
+maybe_add_review() {
+  local kit_id="$1"
+  local steps="$2"
+  if [[ "${steps}" =~ ^[0-9]+$ ]] && [[ "${steps}" -lt 3 ]]; then
+    append_review "${kit_id}"
+  fi
+}
+
+while IFS= read -r id; do
+  [[ -z "${id}" ]] && continue
+  log="${ROOT}/data/catalog-logs/${id}.log"
+  if ! : >>"${log}" 2>/dev/null; then
+    echo "error: cannot write log for kit ${id}: ${log}" >&2
+    exit 1
+  fi
+  : >"${log}" || fail_write "${id}" "kit log (truncate)"
+  stage_failed=""
+
+  require_writable_log "${id}" "${log}"
+  if "${SCRAPER}" pages --kit "${id}" >>"${log}" 2>&1; then
+    require_writable_log "${id}" "${log}"
+    if "${SCRAPER}" steps --kit "${id}" >>"${log}" 2>&1; then
+      require_writable_log "${id}" "${log}"
+      if with_publish_env "${SCRAPER}" publish --kit "${id}" >>"${log}" 2>&1; then
+        count_steps "${id}" "${log}"
+        steps="${STEPS}"
+        append_tsv "${id}"$'\t'"ok"$'\t'"${steps}" "${id}"
+        maybe_add_review "${id}" "${steps}"
+        continue
+      else
+        stage_failed="publish"
+      fi
+    else
+      stage_failed="steps"
+    fi
+  else
+    stage_failed="pages"
+  fi
+
+  count_steps "${id}" "${log}"
+  steps="${STEPS}"
+  status="${stage_failed}-failed"
+  append_tsv "${id}"$'\t'"${status}"$'\t'"${steps}" "${id}"
+  append_review "${id}" "${status}"
+done <<EOF
+${ids}
+EOF

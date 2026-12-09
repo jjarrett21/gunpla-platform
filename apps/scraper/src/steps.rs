@@ -3,7 +3,7 @@ use gunpla_db::{get_kit, pages_for_kit, replace_steps, Kit, Step};
 use serde::Deserialize;
 use sqlx::PgPool;
 use std::collections::hash_map::Entry;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -20,32 +20,50 @@ pub struct StepsOpts {
     pub detector: Detector,
 }
 
-#[derive(Debug, Deserialize)]
-struct RawStep {
-    step_no: i64,
-    x: f64,
-    y: f64,
-    w: f64,
-    h: f64,
-    confidence: f64,
+#[derive(Debug, Clone, Deserialize)]
+pub struct RawStep {
+    pub step_no: i64,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    pub confidence: f64,
+    #[serde(default = "default_printed")]
+    pub printed: bool,
+    #[serde(default)]
+    pub source: String,
+}
+
+fn default_printed() -> bool {
+    true
 }
 
 fn coord_ok(v: f64) -> bool {
     (0.0..=1.0).contains(&v)
 }
 
-pub fn parse_detector_output(
-    json: &str,
-    kit_id: i64,
-    page_no: i64,
-    model: &str,
-) -> anyhow::Result<Vec<Step>> {
+fn model_from_source(source: &str) -> &'static str {
+    if source == "yolo" {
+        "yolo11s"
+    } else {
+        "cv"
+    }
+}
+
+pub fn parse_detector_output(json: &str) -> anyhow::Result<Vec<RawStep>> {
     let raw: Vec<RawStep> = serde_json::from_str(json).context("parse detector JSON")?;
-    let mut best: HashMap<i64, RawStep> = HashMap::new();
-    for item in raw {
+    for item in &raw {
         if !coord_ok(item.x) || !coord_ok(item.y) || !coord_ok(item.w) || !coord_ok(item.h) {
             bail!("coordinates must be in [0, 1]");
         }
+    }
+    Ok(raw)
+}
+
+/// Keeps the higher-confidence box when `step_no` repeats on one Claude page.
+pub fn dedupe_claude_page(raw: Vec<RawStep>) -> Vec<RawStep> {
+    let mut best: HashMap<i64, RawStep> = HashMap::new();
+    for item in raw {
         match best.entry(item.step_no) {
             Entry::Occupied(mut slot) => {
                 if item.confidence > slot.get().confidence {
@@ -57,22 +75,82 @@ pub fn parse_detector_output(
             }
         }
     }
-    let mut steps: Vec<Step> = best
-        .into_values()
-        .map(|r| Step {
-            kit_id,
-            step_no: r.step_no,
-            page_no,
-            x: r.x,
-            y: r.y,
-            w: r.w,
-            h: r.h,
-            confidence: r.confidence,
-            model: model.to_string(),
-        })
-        .collect();
-    steps.sort_by_key(|s| s.step_no);
-    Ok(steps)
+    let mut steps: Vec<RawStep> = best.into_values().collect();
+    steps.sort_by_key(|r| r.step_no);
+    steps
+}
+
+pub fn sequence_pages(kit_id: i64, pages: &[(i64, Vec<RawStep>)]) -> Vec<Step> {
+    let mut out = Vec::new();
+    let mut seq_counter = 0i32;
+
+    let mut sorted_pages: Vec<(i64, Vec<RawStep>)> = pages.to_vec();
+    sorted_pages.sort_by_key(|(page_no, _)| *page_no);
+
+    for (page_no, boxes) in &mut sorted_pages {
+        let mut seen = HashSet::new();
+        boxes.retain(|b| {
+            seen.insert((
+                b.step_no,
+                b.printed,
+                [b.x, b.y, b.w, b.h].map(f64::to_bits),
+            ))
+        });
+        let printed_count = boxes.iter().filter(|b| b.printed).count();
+        let merge_unprinted = !boxes.is_empty() && printed_count * 2 >= boxes.len();
+
+        let mut step_parts: HashMap<i64, (i32, i16)> = HashMap::new();
+        let mut last_printed_step_no: Option<i64> = None;
+
+        for raw in boxes {
+            let model = model_from_source(&raw.source).to_string();
+            let make_step = |seq: i32, part: i16, step_no: i64| Step {
+                kit_id,
+                seq,
+                part,
+                step_no,
+                page_no: *page_no,
+                x: raw.x,
+                y: raw.y,
+                w: raw.w,
+                h: raw.h,
+                confidence: raw.confidence,
+                model: model.clone(),
+            };
+
+            if raw.printed {
+                if let Some((seq, part)) = step_parts.get(&raw.step_no).copied() {
+                    out.push(make_step(seq, part, raw.step_no));
+                    step_parts.insert(raw.step_no, (seq, part + 1));
+                } else {
+                    let seq = seq_counter;
+                    seq_counter += 1;
+                    out.push(make_step(seq, 0, raw.step_no));
+                    step_parts.insert(raw.step_no, (seq, 1));
+                }
+                last_printed_step_no = Some(raw.step_no);
+            } else if merge_unprinted {
+                if let Some(step_no) = last_printed_step_no {
+                    let (seq, part) = step_parts
+                        .get(&step_no)
+                        .copied()
+                        .expect("printed step precedes unprinted merge");
+                    out.push(make_step(seq, part, step_no));
+                    step_parts.insert(step_no, (seq, part + 1));
+                } else {
+                    let seq = seq_counter;
+                    seq_counter += 1;
+                    out.push(make_step(seq, 0, raw.step_no));
+                }
+            } else {
+                let seq = seq_counter;
+                seq_counter += 1;
+                out.push(make_step(seq, 0, raw.step_no));
+            }
+        }
+    }
+
+    out
 }
 
 pub fn detector_script(repo_root: &Path) -> PathBuf {
@@ -159,6 +237,7 @@ async fn kits_with_pages(pool: &PgPool, limit: i64) -> anyhow::Result<Vec<Kit>> 
 }
 
 pub async fn run(pool: &PgPool, opts: StepsOpts, repo_root: &Path) -> anyhow::Result<()> {
+    let single_kit = opts.kit_id.is_some();
     let kits = if let Some(id) = opts.kit_id {
         let Some(kit) = get_kit(pool, id).await? else {
             bail!("kit {id} not found");
@@ -169,13 +248,18 @@ pub async fn run(pool: &PgPool, opts: StepsOpts, repo_root: &Path) -> anyhow::Re
         kits_with_pages(pool, limit).await?
     };
 
-    let model = match opts.detector {
-        Detector::Cv => "cv",
-        Detector::Claude => "claude-cli",
-    };
-
+    let mut failures = 0usize;
     for kit in kits {
-        process_kit(pool, repo_root, &kit, opts.detector, model).await?;
+        let result = process_kit(pool, repo_root, &kit, opts.detector, single_kit).await;
+        if single_kit {
+            result?;
+        } else if let Err(e) = result {
+            eprintln!("steps failed for kit {}: {e:#}", kit.id);
+            failures += 1;
+        }
+    }
+    if failures > 0 {
+        bail!("steps failed for {failures} kit(s)");
     }
     Ok(())
 }
@@ -185,10 +269,13 @@ async fn process_kit(
     repo_root: &Path,
     kit: &Kit,
     detector: Detector,
-    model: &str,
+    strict: bool,
 ) -> anyhow::Result<()> {
     let pages = pages_for_kit(pool, kit.id).await?;
     if pages.is_empty() {
+        if strict {
+            bail!("no pages for kit {}", kit.id);
+        }
         println!("no pages for kit {}", kit.id);
         return Ok(());
     }
@@ -201,25 +288,29 @@ async fn process_kit(
         }
         image_paths.push(image_path);
     }
-    let mut all_steps = Vec::new();
-    let mut add_page = |page_no: i64, json: &str| -> anyhow::Result<()> {
-        let mut steps = parse_detector_output(json.trim(), kit.id, page_no, model)
-            .with_context(|| format!("kit {} page {page_no}", kit.id))?;
-        all_steps.append(&mut steps);
-        Ok(())
-    };
+    let mut page_steps: Vec<(i64, Vec<RawStep>)> = Vec::new();
     match detector {
         Detector::Cv => {
             let outputs = run_cv_detector(repo_root, &image_paths)?;
             for (page, json) in pages.iter().zip(&outputs) {
-                add_page(page.page_no, json)?;
+                let raw = parse_detector_output(json.trim())
+                    .with_context(|| format!("kit {} page {}", kit.id, page.page_no))?;
+                page_steps.push((page.page_no, raw));
             }
         }
-        // Parse each Claude answer before asking about the next page.
         Detector::Claude => {
             for (page, path) in pages.iter().zip(&image_paths) {
-                add_page(page.page_no, &run_claude_detector(path)?)?;
+                let raw = parse_detector_output(&run_claude_detector(path)?)
+                    .with_context(|| format!("kit {} page {}", kit.id, page.page_no))?;
+                page_steps.push((page.page_no, dedupe_claude_page(raw)));
             }
+        }
+    }
+
+    let mut all_steps = sequence_pages(kit.id, &page_steps);
+    if matches!(detector, Detector::Claude) {
+        for step in &mut all_steps {
+            step.model = "claude-cli".to_string();
         }
     }
 
@@ -230,4 +321,163 @@ async fn process_kit(
         kit.id
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn raw(
+        step_no: i64,
+        printed: bool,
+        source: &str,
+    ) -> RawStep {
+        raw_conf(step_no, printed, source, 0.9)
+    }
+
+    fn raw_conf(step_no: i64, printed: bool, source: &str, confidence: f64) -> RawStep {
+        RawStep {
+            step_no,
+            x: 0.1,
+            y: 0.1,
+            w: 0.2,
+            h: 0.2,
+            confidence,
+            printed,
+            source: source.to_string(),
+        }
+    }
+
+    #[test]
+    fn unprinted_joins_previous_printed() {
+        let pages = [(
+            1_i64,
+            vec![
+                raw(3, true, "cv"),
+                raw(99, false, "cv"),
+                raw(4, true, "cv"),
+            ],
+        )];
+        let steps = sequence_pages(42, &pages);
+        assert_eq!(steps.len(), 3);
+        assert_eq!(steps[0].seq, 0);
+        assert_eq!(steps[0].part, 0);
+        assert_eq!(steps[0].step_no, 3);
+        assert_eq!(steps[1].seq, 0);
+        assert_eq!(steps[1].part, 1);
+        assert_eq!(steps[1].step_no, 3);
+        assert_eq!(steps[2].seq, 1);
+        assert_eq!(steps[2].part, 0);
+        assert_eq!(steps[2].step_no, 4);
+    }
+
+    #[test]
+    fn unprinted_first_box_is_own_step() {
+        let pages = [(1_i64, vec![raw(99, false, "cv"), raw(3, true, "cv")])];
+        let steps = sequence_pages(1, &pages);
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0].seq, 0);
+        assert_eq!(steps[0].part, 0);
+        assert_eq!(steps[1].seq, 1);
+        assert_eq!(steps[1].part, 0);
+    }
+
+    #[test]
+    fn mostly_unprinted_page_no_merge() {
+        let pages = [(
+            1_i64,
+            vec![raw(1, true, "cv"), raw(2, false, "cv"), raw(3, false, "cv")],
+        )];
+        let steps = sequence_pages(1, &pages);
+        assert_eq!(steps.len(), 3);
+        assert_eq!(steps[0].seq, 0);
+        assert_eq!(steps[1].seq, 1);
+        assert_eq!(steps[2].seq, 2);
+        assert!(steps.iter().all(|s| s.part == 0));
+    }
+
+    #[test]
+    fn seq_continues_across_pages() {
+        let pages = [
+            (2_i64, vec![raw(2, true, "cv")]),
+            (1_i64, vec![raw(1, true, "cv")]),
+        ];
+        let steps = sequence_pages(1, &pages);
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0].page_no, 1);
+        assert_eq!(steps[0].seq, 0);
+        assert_eq!(steps[1].page_no, 2);
+        assert_eq!(steps[1].seq, 1);
+    }
+
+    #[test]
+    fn exact_duplicates_do_not_count_toward_wrapping() {
+        let printed = raw(3, true, "cv");
+        let pages = [(
+            1,
+            vec![
+                printed.clone(),
+                raw(10, false, "cv"),
+                printed,
+                raw(11, false, "cv"),
+            ],
+        )];
+        let steps = sequence_pages(1, &pages);
+        let positions: Vec<_> = steps.iter().map(|s| (s.seq, s.part, s.step_no)).collect();
+        assert_eq!(positions, [(0, 0, 3), (1, 0, 10), (2, 0, 11)]);
+    }
+
+    #[test]
+    fn duplicate_printed_on_mostly_unprinted_page() {
+        let distinct_box = RawStep {
+            x: 0.5,
+            ..raw(3, true, "cv")
+        };
+        let pages = [(
+            1_i64,
+            vec![
+                raw(3, true, "cv"),
+                distinct_box,
+                raw(10, false, "cv"),
+                raw(11, false, "cv"),
+                raw(12, false, "cv"),
+            ],
+        )];
+        let steps = sequence_pages(1, &pages);
+        assert_eq!(steps.len(), 5);
+        assert_eq!(steps[0].seq, 0);
+        assert_eq!(steps[0].part, 0);
+        assert_eq!(steps[1].seq, 0);
+        assert_eq!(steps[1].part, 1);
+        assert_eq!(steps[2].part, 0);
+        assert_eq!(steps[3].part, 0);
+        assert_eq!(steps[4].part, 0);
+        assert_eq!(steps[2].seq, 1);
+        assert_eq!(steps[3].seq, 2);
+        assert_eq!(steps[4].seq, 3);
+    }
+
+    #[test]
+    fn claude_dedupe_keeps_higher_confidence_one_step_per_label() {
+        let page = vec![
+            raw_conf(7, true, "", 0.4),
+            raw_conf(7, true, "", 0.9),
+            raw_conf(8, true, "", 0.8),
+        ];
+        let deduped = dedupe_claude_page(page);
+        let steps = sequence_pages(1, &[(1, deduped)]);
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0].step_no, 7);
+        assert_eq!(steps[0].part, 0);
+        assert!((steps[0].confidence - 0.9).abs() < f64::EPSILON);
+        assert_eq!(steps[1].step_no, 8);
+        assert_eq!(steps[1].part, 0);
+    }
+
+    #[test]
+    fn model_name_from_source() {
+        let pages = [(1_i64, vec![raw(1, true, "yolo")])];
+        let steps = sequence_pages(1, &pages);
+        assert_eq!(steps[0].model, "yolo11s");
+    }
 }

@@ -3,6 +3,8 @@ use gunpla_scraper::crawl::{self, CrawlOpts};
 use gunpla_scraper::http;
 use gunpla_scraper::names::{self, NamesOpts};
 use gunpla_scraper::pages::{self, PagesOpts};
+use gunpla_scraper::pending;
+use gunpla_scraper::publish;
 use gunpla_scraper::steps::{self, Detector, StepsOpts};
 use gunpla_db::connect;
 use std::time::Duration;
@@ -44,17 +46,36 @@ enum Commands {
         #[arg(long)]
         limit: Option<i64>,
     },
+    Publish {
+        #[arg(long)]
+        kit: i64,
+    },
+    Pending {
+        #[arg(long)]
+        limit: Option<i64>,
+    },
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
+
+    if let Commands::Pending { limit } = cli.command {
+        let limit = limit.unwrap_or(i64::MAX);
+        return pending::run(limit).await;
+    }
+
     let database_url = std::env::var("DATABASE_URL")
         .unwrap_or_else(|_| "postgres://localhost/gunpla".to_string());
-    let pool = connect(&database_url).await?;
     let repo_root = pages::repo_root();
+    if let Commands::Publish { kit } = cli.command {
+        return publish::run(&database_url, &repo_root, kit).await;
+    }
+
+    let pool = connect(&database_url).await?;
 
     match cli.command {
+        Commands::Pending { .. } | Commands::Publish { .. } => unreachable!(),
         Commands::Crawl {
             limit,
             refresh,

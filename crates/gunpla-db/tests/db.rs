@@ -17,6 +17,8 @@ fn sample_kit(id: i64, name: &str, name_en: Option<&str>, product_code: &str, is
         pdf_url: Some(format!("https://manual.bandai-hobby.net/pdf/{id}.pdf")),
         page_count: None,
         crawled_at: Utc::now(),
+        manual_ready_at: None,
+        has_manual: false,
     }
 }
 
@@ -153,6 +155,8 @@ async fn replace_steps_is_idempotent(pool: PgPool) -> sqlx::Result<()> {
     let steps = vec![
         Step {
             kit_id: 5545,
+            seq: 0,
+            part: 0,
             step_no: 1,
             page_no: 1,
             x: 0.1,
@@ -164,6 +168,8 @@ async fn replace_steps_is_idempotent(pool: PgPool) -> sqlx::Result<()> {
         },
         Step {
             kit_id: 5545,
+            seq: 1,
+            part: 0,
             step_no: 2,
             page_no: 1,
             x: 0.3,
@@ -175,6 +181,8 @@ async fn replace_steps_is_idempotent(pool: PgPool) -> sqlx::Result<()> {
         },
         Step {
             kit_id: 5545,
+            seq: 2,
+            part: 0,
             step_no: 3,
             page_no: 2,
             x: 0.5,

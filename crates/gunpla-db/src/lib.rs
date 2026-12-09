@@ -1,9 +1,11 @@
 use anyhow::Context;
 use chrono::{DateTime, Utc};
+use serde::ser::SerializeStruct;
 use serde::Serialize;
 use sqlx::{PgPool, Postgres, QueryBuilder};
+use std::collections::HashSet;
 
-#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+#[derive(Debug, Clone, sqlx::FromRow)]
 pub struct Kit {
     pub id: i64,
     pub name: String,
@@ -18,6 +20,38 @@ pub struct Kit {
     pub pdf_url: Option<String>,
     pub page_count: Option<i64>,
     pub crawled_at: DateTime<Utc>,
+    pub manual_ready_at: Option<DateTime<Utc>>,
+    #[sqlx(skip)]
+    pub has_manual: bool,
+}
+
+impl Serialize for Kit {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        let mut st = serializer.serialize_struct("Kit", 14)?;
+        st.serialize_field("id", &self.id)?;
+        st.serialize_field("name", &self.name)?;
+        st.serialize_field("name_en", &self.name_en)?;
+        st.serialize_field("product_code", &self.product_code)?;
+        st.serialize_field("brand", &self.brand)?;
+        st.serialize_field("series", &self.series)?;
+        st.serialize_field("grade", &self.grade)?;
+        st.serialize_field("is_gunpla", &self.is_gunpla)?;
+        st.serialize_field("release_date", &self.release_date)?;
+        st.serialize_field("image_url", &self.image_url)?;
+        st.serialize_field("pdf_url", &self.pdf_url)?;
+        st.serialize_field("page_count", &self.page_count)?;
+        st.serialize_field("crawled_at", &self.crawled_at)?;
+        st.serialize_field("has_manual", &self.manual_ready_at.is_some())?;
+        st.end()
+    }
+}
+
+fn kit_with_flags(mut kit: Kit) -> Kit {
+    kit.has_manual = kit.manual_ready_at.is_some();
+    kit
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -32,6 +66,8 @@ pub struct Page {
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct Step {
     pub kit_id: i64,
+    pub seq: i32,
+    pub part: i16,
     pub step_no: i64,
     pub page_no: i64,
     pub x: f64,
@@ -40,6 +76,24 @@ pub struct Step {
     pub h: f64,
     pub confidence: f64,
     pub model: String,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct StepImage {
+    pub kit_id: i64,
+    pub seq: i32,
+    pub width_px: i32,
+    pub height_px: i32,
+    pub object_key: String,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct PageImage {
+    pub kit_id: i64,
+    pub page_no: i64,
+    pub width_px: i32,
+    pub height_px: i32,
+    pub object_key: String,
 }
 
 #[derive(Debug, Clone)]
@@ -114,7 +168,8 @@ pub async fn get_kit(pool: &PgPool, id: i64) -> anyhow::Result<Option<Kit>> {
     let kit = sqlx::query_as::<_, Kit>("SELECT * FROM kits WHERE id = $1")
         .bind(id)
         .fetch_optional(pool)
-        .await?;
+        .await?
+        .map(kit_with_flags);
     Ok(kit)
 }
 
@@ -168,7 +223,13 @@ pub async fn list_kits(pool: &PgPool, q: &KitQuery) -> anyhow::Result<(Vec<Kit>,
     list_builder.push(" OFFSET ");
     list_builder.push_bind(offset);
 
-    let kits = list_builder.build_query_as::<Kit>().fetch_all(pool).await?;
+    let kits = list_builder
+        .build_query_as::<Kit>()
+        .fetch_all(pool)
+        .await?
+        .into_iter()
+        .map(kit_with_flags)
+        .collect();
     Ok((kits, total))
 }
 
@@ -185,7 +246,30 @@ pub async fn kits_needing_pages(pool: &PgPool, limit: i64) -> anyhow::Result<Vec
     )
     .bind(limit)
     .fetch_all(pool)
-    .await?;
+    .await?
+    .into_iter()
+    .map(kit_with_flags)
+    .collect();
+    Ok(kits)
+}
+
+pub async fn kits_without_manual(pool: &PgPool, limit: i64) -> anyhow::Result<Vec<Kit>> {
+    let kits = sqlx::query_as::<_, Kit>(
+        r#"
+        SELECT * FROM kits
+        WHERE pdf_url IS NOT NULL
+          AND manual_ready_at IS NULL
+          AND is_gunpla = true
+        ORDER BY id
+        LIMIT $1
+        "#,
+    )
+    .bind(limit)
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .map(kit_with_flags)
+    .collect();
     Ok(kits)
 }
 
@@ -275,13 +359,15 @@ pub async fn replace_steps(pool: &PgPool, kit_id: i64, steps: &[Step]) -> anyhow
     for step in steps {
         sqlx::query(
             r#"
-            INSERT INTO steps (kit_id, page_no, step_no, x, y, w, h, confidence, model)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            INSERT INTO steps (kit_id, page_no, step_no, seq, part, x, y, w, h, confidence, model)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
             "#,
         )
         .bind(kit_id)
         .bind(step.page_no)
         .bind(step.step_no)
+        .bind(step.seq)
+        .bind(step.part)
         .bind(step.x)
         .bind(step.y)
         .bind(step.w)
@@ -292,16 +378,248 @@ pub async fn replace_steps(pool: &PgPool, kit_id: i64, steps: &[Step]) -> anyhow
         .await?;
     }
 
+    sqlx::query("UPDATE kits SET manual_ready_at = NULL WHERE id = $1")
+        .bind(kit_id)
+        .execute(&mut *tx)
+        .await?;
+
     tx.commit().await?;
     Ok(())
 }
 
 pub async fn list_steps(pool: &PgPool, kit_id: i64) -> anyhow::Result<Vec<Step>> {
     let steps = sqlx::query_as::<_, Step>(
-        "SELECT * FROM steps WHERE kit_id = $1 ORDER BY page_no, step_no",
+        "SELECT * FROM steps WHERE kit_id = $1 ORDER BY seq, part",
     )
     .bind(kit_id)
     .fetch_all(pool)
     .await?;
     Ok(steps)
+}
+
+fn manual_ready(steps: &[Step], step_images: &[StepImage]) -> bool {
+    let distinct_seq: HashSet<i32> = steps.iter().map(|s| s.seq).collect();
+    if distinct_seq.len() < 3 {
+        return false;
+    }
+    let imaged: HashSet<i32> = step_images.iter().map(|i| i.seq).collect();
+    distinct_seq.iter().all(|seq| imaged.contains(seq))
+}
+
+async fn replace_kit_pages_tx(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    kit_id: i64,
+    pages: &[Page],
+) -> anyhow::Result<()> {
+    sqlx::query("DELETE FROM pages WHERE kit_id = $1")
+        .bind(kit_id)
+        .execute(&mut **tx)
+        .await?;
+    for page in pages {
+        sqlx::query(
+            r#"
+            INSERT INTO pages (kit_id, page_no, width_px, height_px, image_path)
+            VALUES ($1, $2, $3, $4, $5)
+            "#,
+        )
+        .bind(kit_id)
+        .bind(page.page_no)
+        .bind(page.width_px)
+        .bind(page.height_px)
+        .bind(&page.image_path)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
+}
+
+async fn replace_kit_steps_tx(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    kit_id: i64,
+    steps: &[Step],
+) -> anyhow::Result<()> {
+    sqlx::query("DELETE FROM steps WHERE kit_id = $1")
+        .bind(kit_id)
+        .execute(&mut **tx)
+        .await?;
+    for step in steps {
+        sqlx::query(
+            r#"
+            INSERT INTO steps (kit_id, page_no, step_no, seq, part, x, y, w, h, confidence, model)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+            "#,
+        )
+        .bind(kit_id)
+        .bind(step.page_no)
+        .bind(step.step_no)
+        .bind(step.seq)
+        .bind(step.part)
+        .bind(step.x)
+        .bind(step.y)
+        .bind(step.w)
+        .bind(step.h)
+        .bind(step.confidence)
+        .bind(&step.model)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
+}
+
+async fn object_keys_for_kit(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    kit_id: i64,
+) -> anyhow::Result<Vec<String>> {
+    let step_keys: Vec<String> = sqlx::query_scalar(
+        "SELECT object_key FROM step_images WHERE kit_id = $1",
+    )
+    .bind(kit_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    let page_keys: Vec<String> = sqlx::query_scalar(
+        "SELECT object_key FROM page_images WHERE kit_id = $1",
+    )
+    .bind(kit_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut keys = step_keys;
+    keys.extend(page_keys);
+    Ok(keys)
+}
+
+pub async fn publish_kit(
+    pool: &PgPool,
+    kit_id: i64,
+    pages: &[Page],
+    steps: &[Step],
+    step_images: &[StepImage],
+    page_images: &[PageImage],
+) -> anyhow::Result<Vec<String>> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT 1 FROM kits WHERE id = $1 FOR UPDATE")
+        .bind(kit_id)
+        .execute(&mut *tx)
+        .await?;
+
+    let old_keys = object_keys_for_kit(&mut tx, kit_id).await?;
+
+    replace_kit_pages_tx(&mut tx, kit_id, pages).await?;
+    replace_kit_steps_tx(&mut tx, kit_id, steps).await?;
+
+    sqlx::query("DELETE FROM step_images WHERE kit_id = $1")
+        .bind(kit_id)
+        .execute(&mut *tx)
+        .await?;
+    for image in step_images {
+        sqlx::query(
+            r#"
+            INSERT INTO step_images (kit_id, seq, width_px, height_px, object_key)
+            VALUES ($1, $2, $3, $4, $5)
+            "#,
+        )
+        .bind(kit_id)
+        .bind(image.seq)
+        .bind(image.width_px)
+        .bind(image.height_px)
+        .bind(&image.object_key)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    sqlx::query("DELETE FROM page_images WHERE kit_id = $1")
+        .bind(kit_id)
+        .execute(&mut *tx)
+        .await?;
+    for image in page_images {
+        sqlx::query(
+            r#"
+            INSERT INTO page_images (kit_id, page_no, width_px, height_px, object_key)
+            VALUES ($1, $2, $3, $4, $5)
+            "#,
+        )
+        .bind(kit_id)
+        .bind(image.page_no)
+        .bind(image.width_px)
+        .bind(image.height_px)
+        .bind(&image.object_key)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    if manual_ready(steps, step_images) {
+        sqlx::query("UPDATE kits SET manual_ready_at = now() WHERE id = $1")
+            .bind(kit_id)
+            .execute(&mut *tx)
+            .await?;
+    } else {
+        sqlx::query("UPDATE kits SET manual_ready_at = NULL WHERE id = $1")
+            .bind(kit_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+
+    let mut new_key_set: HashSet<&str> = HashSet::new();
+    for image in step_images {
+        new_key_set.insert(image.object_key.as_str());
+    }
+    for image in page_images {
+        new_key_set.insert(image.object_key.as_str());
+    }
+
+    let stale: Vec<String> = old_keys
+        .into_iter()
+        .filter(|k| !new_key_set.contains(k.as_str()))
+        .collect();
+
+    tx.commit().await?;
+    Ok(stale)
+}
+
+pub async fn build_data(
+    pool: &PgPool,
+    kit_id: i64,
+) -> anyhow::Result<Option<(Kit, Vec<Step>, Vec<StepImage>, Vec<PageImage>)>> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *tx)
+        .await?;
+
+    let kit = sqlx::query_as::<_, Kit>("SELECT * FROM kits WHERE id = $1")
+        .bind(kit_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+    let Some(kit) = kit else {
+        tx.rollback().await?;
+        return Ok(None);
+    };
+    if kit.manual_ready_at.is_none() {
+        tx.rollback().await?;
+        return Ok(None);
+    }
+    let kit = kit_with_flags(kit);
+
+    let steps = sqlx::query_as::<_, Step>(
+        "SELECT * FROM steps WHERE kit_id = $1 ORDER BY seq, part",
+    )
+    .bind(kit_id)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    let step_images = sqlx::query_as::<_, StepImage>(
+        "SELECT * FROM step_images WHERE kit_id = $1 ORDER BY seq",
+    )
+    .bind(kit_id)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    let page_images = sqlx::query_as::<_, PageImage>(
+        "SELECT * FROM page_images WHERE kit_id = $1 ORDER BY page_no",
+    )
+    .bind(kit_id)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(Some((kit, steps, step_images, page_images)))
 }

@@ -1,0 +1,15 @@
+[package]
+name = "gunpla-store"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+anyhow = "1.0"
+async-trait = "0.1"
+rust-s3 = { version = "0.36", default-features = false, features = ["with-tokio", "tokio-rustls-tls", "fail-on-err"] }
+tempfile = "3"
+tokio = { version = "1", features = ["fs", "io-util", "rt"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "fs"] }
+tempfile = "3"

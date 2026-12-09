@@ -1,11 +1,14 @@
 mod routes;
 
 use axum::Router;
+use gunpla_store::Store;
 use sqlx::PgPool;
-use routes::AppState;
+use std::sync::Arc;
 
-pub fn app(pool: PgPool) -> Router {
-    routes::router().with_state(AppState { pool })
+pub use routes::AppState;
+
+pub fn app(pool: PgPool, store: Arc<dyn Store>) -> Router {
+    routes::router().with_state(AppState { pool, store })
 }
 
 pub fn cors_layer() -> tower_http::cors::CorsLayer {

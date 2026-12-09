@@ -1,5 +1,5 @@
 use chrono::Utc;
-use gunpla_db::{get_kit, upsert_kit, Kit};
+use gunpla_db::{upsert_kit, Kit};
 use gunpla_scraper::pages::{
     pdftoppm_page_number, render_pdf, run, validate_page_sequence, PagesOpts, repo_root,
 };
@@ -54,7 +54,7 @@ fn render_pdf_two_pages() {
 }
 
 #[sqlx::test(migrations = "../../crates/gunpla-db/migrations")]
-async fn skips_kit_without_pdf(pool: PgPool) -> sqlx::Result<()> {
+async fn single_kit_without_pdf_fails(pool: PgPool) -> sqlx::Result<()> {
     let kit = Kit {
         id: 9999,
         name: "no pdf kit".to_string(),
@@ -69,12 +69,14 @@ async fn skips_kit_without_pdf(pool: PgPool) -> sqlx::Result<()> {
         pdf_url: None,
         page_count: None,
         crawled_at: Utc::now(),
+        manual_ready_at: None,
+        has_manual: false,
     };
     upsert_kit(&pool, &kit).await.unwrap();
 
     let fetcher = Fetcher::new(Duration::from_secs(0));
     let root = repo_root();
-    run(
+    let err = run(
         &pool,
         &fetcher,
         PagesOpts {
@@ -84,9 +86,7 @@ async fn skips_kit_without_pdf(pool: PgPool) -> sqlx::Result<()> {
         &root,
     )
     .await
-    .unwrap();
-
-    let got = get_kit(&pool, 9999).await.unwrap().expect("kit");
-    assert!(got.page_count.is_none());
+    .unwrap_err();
+    assert!(err.to_string().contains("no manual"));
     Ok(())
 }

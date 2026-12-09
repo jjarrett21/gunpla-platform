@@ -887,6 +887,17 @@ def cv_numbered_refs(local) -> list[dict]:
     ]
 
 
+def _tag_source(boxes: list[dict], source: str) -> list[dict]:
+    for box in boxes:
+        box["source"] = source
+    return boxes
+
+
+def mark_printed(steps: list[dict]) -> None:
+    for box in steps:
+        box["printed"] = "step_no" in box
+
+
 def transfer_step_numbers(model_boxes: list[dict], cv_refs: list[dict]) -> None:
     candidates: list[tuple[float, int, int]] = []
     for index, box in enumerate(model_boxes):
@@ -908,19 +919,19 @@ def transfer_step_numbers(model_boxes: list[dict], cv_refs: list[dict]) -> None:
 def find_panels_with_model(page: Path) -> list[dict]:
     weights = panel_weights_path()
     if not weights.is_file():
-        return find_panels(page)
+        return _tag_source(find_panels(page), "cv")
     _, local = _scaled_gray(page)
     if local is None:
         return []
     cv_refs = cv_numbered_refs(local)
     model_boxes = model_panels(page, weights)
     if model_boxes is None:
-        return find_panels(page)
+        return _tag_source(find_panels(page), "cv")
     # Zero model boxes is valid (covers, parts lists); do not fall back to CV.
     transfer_step_numbers(model_boxes, cv_refs)
     if any("step_no" not in box for box in model_boxes):
         read_corner_numbers(page_text(local), model_boxes)
-    return model_boxes
+    return _tag_source(model_boxes, "yolo")
 
 
 def detector_version_material(page_parent: Path) -> bytes:
@@ -942,6 +953,7 @@ def detect_steps(image_path: str | Path) -> list[dict]:
     page = Path(image_path).resolve()
     steps = find_panels_with_model(page)
     if not page.stem.isdecimal():
+        mark_printed(steps)
         number_panels(steps, 0)
         return steps
     needs_offset = any("step_no" not in box for box in steps)
@@ -971,10 +983,12 @@ def detect_steps(image_path: str | Path) -> list[dict]:
         identity = [path.name, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
         i = len(prefix)
         if path == page:
+            mark_printed(steps)
             last = number_panels(steps, last)
         elif i < len(previous) and previous[i][:4] == identity:
             last = previous[i][4]
         elif not needs_offset:
+            mark_printed(steps)
             return steps
         else:
             previous = []
