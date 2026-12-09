@@ -226,7 +226,9 @@ def test_yolo_import_failure_falls_back_to_cv(tmp_path: Path):
         env=env,
     )
     assert result.returncode == 0, result.stderr
-    assert without_detector_metadata(json.loads(result.stdout)) == golden["page2"]
+    steps = json.loads(result.stdout)
+    assert all(box["source"] == "cv" for box in steps)
+    assert without_detector_metadata(steps) == golden["page2"]
 
 
 def test_detect_imports_on_read_only_source(tmp_path: Path):
@@ -295,6 +297,7 @@ def test_model_boxes_valid():
         env={"GUNPLA_PANEL_WEIGHTS": str(weights)},
     )
     assert len(steps) > 0
+    assert all(step["source"] == "yolo" for step in steps)
     for step in steps:
         assert 0 <= step["x"]
         assert 0 <= step["y"]
@@ -331,6 +334,21 @@ def test_cli_stdout_is_pure_json(tmp_path: Path):
     payload = json.loads(result.stdout.decode())
     assert isinstance(payload, list)
     assert len(payload) > 0
+
+def test_mixed_printed_and_generated_numbers():
+    from detect_steps import mark_printed, number_panels
+
+    boxes = [
+        {"step_no": 3, "x": 0.1, "y": 0.1, "w": 0.2, "h": 0.2},
+        {"x": 0.4, "y": 0.1, "w": 0.2, "h": 0.2},
+        {"step_no": 4, "x": 0.7, "y": 0.1, "w": 0.2, "h": 0.2},
+    ]
+    mark_printed(boxes)
+    number_panels(boxes, 0)
+    assert boxes[0]["printed"] is True and boxes[0]["step_no"] == 3
+    assert boxes[1]["printed"] is False and boxes[1]["step_no"] == 1
+    assert boxes[2]["printed"] is True and boxes[2]["step_no"] == 4
+
 
 def test_boxes_report_printed_and_source():
     image = ROOT / "data/pages/5545/7.png"
