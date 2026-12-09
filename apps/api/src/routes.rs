@@ -1,20 +1,23 @@
 use axum::{
     body::Body,
     extract::{Path, Query, State},
-    http::{header, StatusCode},
+    http::{header, HeaderValue, StatusCode},
     response::{IntoResponse, Json, Response},
     routing::get,
     Router,
 };
 use chrono::{DateTime, Utc};
-use gunpla_db::{get_kit, list_kits, list_steps, Kit, KitQuery, Step};
+use gunpla_db::{build_data, get_kit, list_kits, list_steps, Kit, KitQuery, Step};
+use gunpla_store::{valid_key, Store};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
 use std::env;
-use std::path::PathBuf;
+use std::sync::Arc;
 
 #[derive(Clone)]
 pub struct AppState {
     pub pool: sqlx::PgPool,
+    pub store: Arc<dyn Store>,
 }
 
 #[derive(Debug, Serialize)]
@@ -44,8 +47,43 @@ struct ErrorBody {
     error: String,
 }
 
+#[derive(Debug, Serialize)]
+struct BoxOut {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+#[derive(Debug, Serialize)]
+struct BuildStepOut {
+    seq: i32,
+    step_no: i64,
+    page_no: i64,
+    image_url: String,
+    width: i32,
+    height: i32,
+    boxes: Vec<BoxOut>,
+}
+
+#[derive(Debug, Serialize)]
+struct PageOut {
+    image_url: String,
+    width: i32,
+    height: i32,
+}
+
+#[derive(Debug, Serialize)]
+struct BuildResponse {
+    kit: Kit,
+    steps: Vec<BuildStepOut>,
+    pages: BTreeMap<String, PageOut>,
+}
+
 const PER_PAGE: i64 = 24;
 const MAX_QUERY_PARAM_LEN: usize = 200;
+const ROBOTS_NOINDEX: &str = "noindex";
+const CACHE_IMMUTABLE: &str = "public, max-age=31536000, immutable";
 
 fn validate_optional_query_param(value: &str) -> Result<(), StatusCode> {
     if value.contains('\0') || value.chars().count() > MAX_QUERY_PARAM_LEN {
@@ -54,24 +92,73 @@ fn validate_optional_query_param(value: &str) -> Result<(), StatusCode> {
     Ok(())
 }
 
-fn dev_files_enabled() -> bool {
-    env::var("GUNPLA_DEV_FILES")
-        .map(|v| v == "1")
-        .unwrap_or(false)
+fn file_url(object_key: &str) -> String {
+    format!("/files/{object_key}")
+}
+
+fn kit_id_from_object_key(key: &str) -> Option<i64> {
+    let mut parts = key.split('/');
+    if parts.next()? != "kits" {
+        return None;
+    }
+    parts.next()?.parse().ok()
+}
+
+fn build_steps_response(steps: &[Step], step_images: &[gunpla_db::StepImage]) -> Vec<BuildStepOut> {
+    let images: HashMap<i32, &gunpla_db::StepImage> =
+        step_images.iter().map(|img| (img.seq, img)).collect();
+
+    let mut seq_order = Vec::new();
+    for row in steps {
+        if seq_order.last() != Some(&row.seq) {
+            seq_order.push(row.seq);
+        }
+    }
+
+    seq_order
+        .into_iter()
+        .filter_map(|seq| {
+            let rows: Vec<&Step> = steps.iter().filter(|s| s.seq == seq).collect();
+            let header = rows.first()?;
+            let image = images.get(&seq)?;
+            Some(BuildStepOut {
+                seq,
+                step_no: header.step_no,
+                page_no: header.page_no,
+                image_url: file_url(&image.object_key),
+                width: image.width_px,
+                height: image.height_px,
+                boxes: rows
+                    .iter()
+                    .map(|r| BoxOut {
+                        x: r.x,
+                        y: r.y,
+                        w: r.w,
+                        h: r.h,
+                    })
+                    .collect(),
+            })
+        })
+        .collect()
+}
+
+fn with_robots_noindex(response: Response) -> Response {
+    let (mut parts, body) = response.into_parts();
+    parts.headers.insert(
+        "X-Robots-Tag",
+        HeaderValue::from_static(ROBOTS_NOINDEX),
+    );
+    Response::from_parts(parts, body)
 }
 
 pub fn router() -> Router<AppState> {
-    let mut router = Router::new()
+    Router::new()
         .route("/health", get(health_check))
         .route("/api/v1/kits", get(list_kits_handler))
         .route("/api/v1/kits/:id", get(get_kit_handler))
-        .route("/api/v1/kits/:id/steps", get(list_kit_steps_handler));
-
-    if dev_files_enabled() {
-        router = router.route("/files/pages/:kit_id/:page_file", get(serve_page_file));
-    }
-
-    router
+        .route("/api/v1/kits/:id/steps", get(list_kit_steps_handler))
+        .route("/api/v1/kits/:id/build", get(get_kit_build_handler))
+        .route("/files/*key", get(serve_object_file))
 }
 
 async fn health_check() -> Json<HealthResponse> {
@@ -151,56 +238,62 @@ async fn list_kit_steps_handler(
     Ok(Json(steps))
 }
 
-fn parse_page_png(page_file: &str) -> Option<i64> {
-    let page_file = page_file.strip_suffix(".png")?;
-    if page_file.is_empty() || !page_file.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
+async fn get_kit_build_handler(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<BuildResponse>, StatusCode> {
+    let built = build_data(&state.pool, id)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    let Some((kit, steps, step_images, page_images)) = built else {
+        return Err(StatusCode::NOT_FOUND);
+    };
+
+    let steps_out = build_steps_response(&steps, &step_images);
+    let mut pages = BTreeMap::new();
+    for image in page_images {
+        pages.insert(
+            image.page_no.to_string(),
+            PageOut {
+                image_url: file_url(&image.object_key),
+                width: image.width_px,
+                height: image.height_px,
+            },
+        );
     }
-    page_file.parse().ok()
+
+    Ok(Json(BuildResponse {
+        kit,
+        steps: steps_out,
+        pages,
+    }))
 }
 
-fn data_pages_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../data/pages")
-}
-
-async fn serve_page_file(
-    Path((kit_id, page_file)): Path<(String, String)>,
+async fn serve_object_file(
+    State(state): State<AppState>,
+    Path(key): Path<String>,
 ) -> Response {
-    if !kit_id.bytes().all(|b| b.is_ascii_digit()) {
-        return StatusCode::BAD_REQUEST.into_response();
+    let Some(kit_id) = kit_id_from_object_key(&key) else {
+        return with_robots_noindex(StatusCode::NOT_FOUND.into_response());
+    };
+
+    if !valid_key(kit_id, &key) {
+        return with_robots_noindex(StatusCode::NOT_FOUND.into_response());
     }
 
-    let Some(page_no) = parse_page_png(&page_file) else {
-        return StatusCode::BAD_REQUEST.into_response();
+    let bytes = match state.store.get(&key).await {
+        Ok(Some(data)) => data,
+        Ok(None) => return with_robots_noindex(StatusCode::NOT_FOUND.into_response()),
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
 
-    let path = data_pages_root()
-        .join(&kit_id)
-        .join(format!("{page_no}.png"));
-
-    let canonical = match path.canonicalize() {
-        Ok(p) => p,
-        Err(_) => return StatusCode::NOT_FOUND.into_response(),
-    };
-
-    let root = match data_pages_root().canonicalize() {
-        Ok(r) => r,
-        Err(_) => return StatusCode::NOT_FOUND.into_response(),
-    };
-
-    if !canonical.starts_with(&root) {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-
-    let bytes = match tokio::fs::read(&canonical).await {
-        Ok(b) => b,
-        Err(_) => return StatusCode::NOT_FOUND.into_response(),
-    };
-
-    Response::builder()
+    let response = Response::builder()
         .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "image/png")
+        .header(header::CONTENT_TYPE, "image/webp")
+        .header(header::CACHE_CONTROL, CACHE_IMMUTABLE)
         .body(Body::from(bytes))
-        .unwrap()
+        .unwrap();
+
+    with_robots_noindex(response)
 }

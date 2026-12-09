@@ -16,6 +16,7 @@ reqwest = { version = "0.11", features = ["json"] }
 sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "postgres", "chrono", "uuid"] }
 anyhow = "1.0"
 gunpla-db = { path = "../../crates/gunpla-db" }
+gunpla-store = { path = "../../crates/gunpla-store" }
 
 [lib]
 path = "src/lib.rs"
@@ -27,3 +28,4 @@ path = "src/main.rs"
 [dev-dependencies]
 http-body-util = "0.1"
 tower = { version = "0.4", features = ["util"] }
+tempfile = "3"
