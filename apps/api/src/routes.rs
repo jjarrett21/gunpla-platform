@@ -1,11 +1,12 @@
 use axum::{
     body::Body,
     extract::{Path, Query, State},
-    http::{header, HeaderValue, StatusCode},
+    http::{header, HeaderName, HeaderValue, StatusCode, Uri},
     response::{IntoResponse, Json, Response},
     routing::get,
     Router,
 };
+use percent_encoding::percent_decode_str;
 use chrono::{DateTime, Utc};
 use gunpla_db::{build_data, get_kit, list_kits, list_steps, Kit, KitQuery, Step};
 use gunpla_store::{valid_key, Store};
@@ -13,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::env;
 use std::sync::Arc;
+use tower_http::set_header::SetResponseHeaderLayer;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -142,13 +144,28 @@ fn build_steps_response(steps: &[Step], step_images: &[gunpla_db::StepImage]) ->
         .collect()
 }
 
-fn with_robots_noindex(response: Response) -> Response {
-    let (mut parts, body) = response.into_parts();
-    parts.headers.insert(
-        "X-Robots-Tag",
-        HeaderValue::from_static(ROBOTS_NOINDEX),
-    );
-    Response::from_parts(parts, body)
+fn object_key_from_uri(uri: &Uri) -> Option<String> {
+    let path = uri.path();
+    let raw = path
+        .strip_prefix("/files/")
+        .map(|segment| segment.trim_start_matches('/'))
+        .unwrap_or_else(|| path.trim_start_matches('/'));
+    if raw.is_empty() {
+        return None;
+    }
+    percent_decode_str(raw)
+        .decode_utf8()
+        .ok()
+        .map(|key| key.into_owned())
+}
+
+fn files_router() -> Router<AppState> {
+    Router::new()
+        .route("/*key", get(serve_object_file))
+        .layer(SetResponseHeaderLayer::overriding(
+            HeaderName::from_static("x-robots-tag"),
+            HeaderValue::from_static(ROBOTS_NOINDEX),
+        ))
 }
 
 pub fn router() -> Router<AppState> {
@@ -158,7 +175,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/kits/:id", get(get_kit_handler))
         .route("/api/v1/kits/:id/steps", get(list_kit_steps_handler))
         .route("/api/v1/kits/:id/build", get(get_kit_build_handler))
-        .route("/files/*key", get(serve_object_file))
+        .nest("/files", files_router())
 }
 
 async fn health_check() -> Json<HealthResponse> {
@@ -270,30 +287,29 @@ async fn get_kit_build_handler(
     }))
 }
 
-async fn serve_object_file(
-    State(state): State<AppState>,
-    Path(key): Path<String>,
-) -> Response {
+async fn serve_object_file(State(state): State<AppState>, uri: Uri) -> Response {
+    let Some(key) = object_key_from_uri(&uri) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+
     let Some(kit_id) = kit_id_from_object_key(&key) else {
-        return with_robots_noindex(StatusCode::NOT_FOUND.into_response());
+        return StatusCode::NOT_FOUND.into_response();
     };
 
     if !valid_key(kit_id, &key) {
-        return with_robots_noindex(StatusCode::NOT_FOUND.into_response());
+        return StatusCode::NOT_FOUND.into_response();
     }
 
     let bytes = match state.store.get(&key).await {
         Ok(Some(data)) => data,
-        Ok(None) => return with_robots_noindex(StatusCode::NOT_FOUND.into_response()),
+        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
 
-    let response = Response::builder()
+    Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "image/webp")
         .header(header::CACHE_CONTROL, CACHE_IMMUTABLE)
         .body(Body::from(bytes))
-        .unwrap();
-
-    with_robots_noindex(response)
+        .unwrap()
 }

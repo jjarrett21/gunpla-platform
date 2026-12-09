@@ -1,14 +1,65 @@
+use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use chrono::Utc;
 use gunpla_api::app;
-use gunpla_db::{publish_kit, upsert_kit, Kit, Step, StepImage};
+use gunpla_db::{publish_kit, upsert_kit, Kit, PageImage, Step, StepImage};
 use gunpla_store::{FsStore, Store};
 use http_body_util::BodyExt;
 use sqlx::PgPool;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tempfile::tempdir;
 use tower::ServiceExt;
+
+struct ObservingStore {
+    gets: Arc<AtomicUsize>,
+}
+
+impl ObservingStore {
+    fn new() -> (Self, Arc<AtomicUsize>) {
+        let gets = Arc::new(AtomicUsize::new(0));
+        (
+            Self {
+                gets: gets.clone(),
+            },
+            gets,
+        )
+    }
+}
+
+#[async_trait]
+impl Store for ObservingStore {
+    async fn put(&self, _key: &str, _bytes: Vec<u8>, _content_type: &str) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    async fn get(&self, _key: &str) -> anyhow::Result<Option<Vec<u8>>> {
+        self.gets.fetch_add(1, Ordering::SeqCst);
+        Ok(None)
+    }
+
+    async fn delete(&self, _key: &str) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
+struct FailGetStore;
+
+#[async_trait]
+impl Store for FailGetStore {
+    async fn put(&self, _key: &str, _bytes: Vec<u8>, _content_type: &str) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    async fn get(&self, _key: &str) -> anyhow::Result<Option<Vec<u8>>> {
+        Err(anyhow::anyhow!("store read failed"))
+    }
+
+    async fn delete(&self, _key: &str) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
 
 fn sample_kit(id: i64, name: &str, name_en: Option<&str>, is_gunpla: bool) -> Kit {
     Kit {
@@ -87,9 +138,29 @@ fn step_image(kit_id: i64, seq: i32, key: &str) -> StepImage {
     }
 }
 
+fn page_image(kit_id: i64, page_no: i64, key: &str) -> PageImage {
+    PageImage {
+        kit_id,
+        page_no,
+        width_px: 800,
+        height_px: 1200,
+        object_key: key.to_string(),
+    }
+}
+
 async fn body_json(response: axum::response::Response) -> serde_json::Value {
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
     serde_json::from_slice(&bytes).unwrap()
+}
+
+async fn body_bytes(response: axum::response::Response) -> Vec<u8> {
+    response
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes()
+        .to_vec()
 }
 
 #[sqlx::test(migrations = "../../crates/gunpla-db/migrations")]
@@ -244,7 +315,11 @@ async fn build_returns_ordered_steps_with_boxes(pool: PgPool) -> sqlx::Result<()
         step_image(kit_id, 1, "kits/8801/steps/1-bbbbbbbb.webp"),
         step_image(kit_id, 2, "kits/8801/steps/2-cccccccc.webp"),
     ];
-    publish_kit(&pool, kit_id, &[], &steps, &step_images, &[])
+    let page_images = vec![
+        page_image(kit_id, 1, "kits/8801/pages/1-dddddddd.webp"),
+        page_image(kit_id, 2, "kits/8801/pages/2-eeeeeeee.webp"),
+    ];
+    publish_kit(&pool, kit_id, &[], &steps, &step_images, &page_images)
         .await
         .unwrap();
 
@@ -276,6 +351,65 @@ async fn build_returns_ordered_steps_with_boxes(pool: PgPool) -> sqlx::Result<()
     assert_eq!(boxes.len(), 2);
     assert_eq!(boxes[0]["x"], 0.1);
     assert_eq!(boxes[1]["x"], 0.2);
+    let pages = json["pages"].as_object().unwrap();
+    assert_eq!(pages.len(), 2);
+    assert_eq!(
+        pages["1"]["image_url"],
+        "/files/kits/8801/pages/1-dddddddd.webp"
+    );
+    assert_eq!(pages["2"]["width"], 800);
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../crates/gunpla-db/migrations")]
+async fn build_404_when_published_under_threshold(pool: PgPool) -> sqlx::Result<()> {
+    let kit_id = 8803_i64;
+    upsert_kit(&pool, &sample_kit(kit_id, "two steps", None, true))
+        .await
+        .unwrap();
+
+    let steps = vec![step(kit_id, 0, 0, 1, 1), step(kit_id, 1, 0, 1, 2)];
+    let step_images = vec![
+        step_image(kit_id, 0, "kits/8803/steps/0-aaaaaaaa.webp"),
+        step_image(kit_id, 1, "kits/8803/steps/1-bbbbbbbb.webp"),
+    ];
+    publish_kit(&pool, kit_id, &[], &steps, &step_images, &[])
+        .await
+        .unwrap();
+
+    let (_dir, store) = temp_fs_store();
+    let router = test_router(pool, store);
+
+    let response = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/kits/{kit_id}/build"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    let response = router
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/kits")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let json = body_json(response).await;
+    let item = json["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|k| k["id"] == kit_id)
+        .expect("under-threshold kit in list");
+    assert_eq!(item["has_manual"], false);
     Ok(())
 }
 
@@ -283,8 +417,9 @@ async fn build_returns_ordered_steps_with_boxes(pool: PgPool) -> sqlx::Result<()
 async fn files_streams_with_headers(pool: PgPool) -> sqlx::Result<()> {
     let (_dir, store) = temp_fs_store();
     let key = "kits/42/steps/1-abcdef12.webp";
+    let payload = b"webp-bytes".to_vec();
     store
-        .put(key, b"webp-bytes".to_vec(), "image/webp")
+        .put(key, payload.clone(), "image/webp")
         .await
         .unwrap();
 
@@ -312,18 +447,66 @@ async fn files_streams_with_headers(pool: PgPool) -> sqlx::Result<()> {
         response.headers().get("x-robots-tag").unwrap(),
         "noindex"
     );
+    assert_eq!(body_bytes(response).await, payload);
     Ok(())
 }
 
 #[sqlx::test(migrations = "../../crates/gunpla-db/migrations")]
 async fn files_rejects_traversal(pool: PgPool) -> sqlx::Result<()> {
-    let (_dir, store) = temp_fs_store();
+    let (observing, gets) = ObservingStore::new();
+    let store: Arc<dyn Store> = Arc::new(observing);
     let router = test_router(pool, store);
 
     let response = router
         .oneshot(
             Request::builder()
                 .uri("/files/kits/1/../2/steps/1-abcdef12.webp")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        response.headers().get("x-robots-tag").unwrap(),
+        "noindex"
+    );
+    assert_eq!(gets.load(Ordering::SeqCst), 0);
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../crates/gunpla-db/migrations")]
+async fn files_store_get_error_has_noindex_no_cache(pool: PgPool) -> sqlx::Result<()> {
+    let store: Arc<dyn Store> = Arc::new(FailGetStore);
+    let router = test_router(pool, store);
+
+    let response = router
+        .oneshot(
+            Request::builder()
+                .uri("/files/kits/42/steps/1-abcdef12.webp")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        response.headers().get("x-robots-tag").unwrap(),
+        "noindex"
+    );
+    assert!(response.headers().get("cache-control").is_none());
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../crates/gunpla-db/migrations")]
+async fn files_invalid_utf8_percent_encoding_returns_404(pool: PgPool) -> sqlx::Result<()> {
+    let (_dir, store) = temp_fs_store();
+    let router = test_router(pool, store);
+
+    let response = router
+        .oneshot(
+            Request::builder()
+                .uri("/files/kits/42/steps/%FF-abcdef12.webp")
                 .body(Body::empty())
                 .unwrap(),
         )

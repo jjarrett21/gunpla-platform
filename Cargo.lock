@@ -1212,11 +1212,13 @@ name = "gunpla-api"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "axum",
  "chrono",
  "gunpla-db",
  "gunpla-store",
  "http-body-util",
+ "percent-encoding",
  "reqwest 0.11.27",
  "serde",
  "serde_json",
