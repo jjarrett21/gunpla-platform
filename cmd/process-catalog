@@ -6,6 +6,7 @@ ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 LIMIT=""
 DRY_RUN=0
+STEPS=''
 
 usage() {
   echo "usage: process-catalog [--limit N] [--dry-run]" >&2
@@ -35,6 +36,11 @@ done
 
 export DATABASE_URL="${DATABASE_URL:-postgres:///gunpla_catalog}"
 
+if [[ -n "${PUBLISH_DATABASE_URL+x}" && -z "${PUBLISH_DATABASE_URL}" ]]; then
+  echo "PUBLISH_DATABASE_URL is set but empty" >&2
+  exit 1
+fi
+
 pub_url="${PUBLISH_DATABASE_URL-}"
 publish_env_args=()
 if [[ -n "${pub_url}" ]]; then
@@ -42,14 +48,13 @@ if [[ -n "${pub_url}" ]]; then
 fi
 unset PUBLISH_DATABASE_URL
 
-bucket_name=""
 while IFS= read -r bucket_name; do
-  [[ -z "${bucket_name}" ]] && continue
-  bucket_val="${!bucket_name}"
+  [[ "${bucket_name}" == BUCKET_* ]] || continue
+  bucket_val="${!bucket_name-}"
   publish_env_args+=("${bucket_name}=${bucket_val}")
   unset "${bucket_name}"
 done <<EOF
-$(env | sed -n 's/^\(BUCKET_[^=]*\)=.*/\1/p')
+$(compgen -e)
 EOF
 
 with_publish_env() {
@@ -137,19 +142,19 @@ count_steps() {
   if [[ ${psql_status} -ne 0 ]]; then
     log_append "${kit_id}" "${log}" "psql step count failed for kit ${kit_id}:" "$(cat "${psql_err}")"
     rm -f "${psql_err}"
-    echo '?'
+    STEPS='?'
     return 1
   fi
   rm -f "${psql_err}"
-  local trimmed="${n//[[:space:]]/}"
-  if [[ ! "${trimmed}" =~ ^[0-9]+$ ]]; then
+  if [[ ! "${n}" =~ ^[[:space:]]*[0-9]+[[:space:]]*$ ]]; then
     log_append "${kit_id}" "${log}" \
-      "psql step count invalid for kit ${kit_id} (expected digits):" \
+      "psql step count invalid for kit ${kit_id} (expected single integer):" \
       "stdout: ${n}"
-    echo '?'
+    STEPS='?'
     return 1
   fi
-  echo "${trimmed}"
+  n="${n//[[:space:]]/}"
+  STEPS="${n}"
 }
 
 append_tsv() {
@@ -193,7 +198,8 @@ while IFS= read -r id; do
     if "${SCRAPER}" steps --kit "${id}" >>"${log}" 2>&1; then
       require_writable_log "${id}" "${log}"
       if with_publish_env "${SCRAPER}" publish --kit "${id}" >>"${log}" 2>&1; then
-        steps="$(count_steps "${id}" "${log}")"
+        count_steps "${id}" "${log}"
+        steps="${STEPS}"
         append_tsv "${id}"$'\t'"ok"$'\t'"${steps}" "${id}"
         maybe_add_review "${id}" "${steps}"
         continue
@@ -207,7 +213,8 @@ while IFS= read -r id; do
     stage_failed="pages"
   fi
 
-  steps="$(count_steps "${id}" "${log}")"
+  count_steps "${id}" "${log}"
+  steps="${STEPS}"
   append_tsv "${id}"$'\t'"${stage_failed}"-failed$'\t'"${steps}" "${id}"
 done <<EOF
 ${ids}
