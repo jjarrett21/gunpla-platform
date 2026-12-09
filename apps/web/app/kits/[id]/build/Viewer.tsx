@@ -41,14 +41,32 @@ export function Viewer({
   const stageRef = useRef<HTMLDivElement>(null);
   const wholePageBtnRef = useRef<HTMLButtonElement>(null);
   const overlayRef = useRef<HTMLButtonElement>(null);
+  const overlayActiveRef = useRef(false);
 
   const current = build.steps[step - 1];
 
+  const cancelPendingGesture = useCallback(() => {
+    const pointerId = swipePointerId.current;
+    swipeStart.current = null;
+    swipePointerId.current = null;
+    const stage = stageRef.current;
+    if (pointerId === null || !stage) {
+      return;
+    }
+    try {
+      stage.releasePointerCapture(pointerId);
+    } catch {
+      // capture may already be released
+    }
+  }, []);
+
   const applyStep = useCallback(
     (next: number) => {
+      if (overlayActiveRef.current) {
+        return;
+      }
       const clamped =
         next < 1 ? 1 : next > total ? total : next;
-      setPageOpen(false);
       setStep(clamped);
       setImgFailed(false);
       router.replace(`/kits/${kitId}/build?step=${clamped}`);
@@ -87,12 +105,14 @@ export function Viewer({
     ? build.pages[String(current.page_no)]
     : undefined;
   const overlayActive = pageOpen && Boolean(page);
+  overlayActiveRef.current = overlayActive;
 
   useEffect(() => {
     if (overlayActive) {
+      cancelPendingGesture();
       overlayRef.current?.focus();
     }
-  }, [overlayActive]);
+  }, [overlayActive, cancelPendingGesture]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -139,6 +159,10 @@ export function Viewer({
   };
 
   const onPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (overlayActiveRef.current) {
+      clearSwipe();
+      return;
+    }
     if (isInteractiveTarget(event.target)) {
       clearSwipe();
       return;
@@ -274,7 +298,10 @@ export function Viewer({
               type="button"
               className="rounded-lg px-4 py-2 text-sm font-medium hover:bg-white/10 disabled:opacity-30"
               disabled={!page}
-              onClick={() => setPageOpen(true)}
+              onClick={() => {
+                cancelPendingGesture();
+                setPageOpen(true);
+              }}
               data-viewer-control
             >
               Whole page
