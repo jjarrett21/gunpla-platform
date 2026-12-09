@@ -22,10 +22,13 @@ clap = { version = "4", features = ["derive"] }
 image = "0.25.5"
 sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "postgres", "chrono"] }
 gunpla-db = { path = "../../crates/gunpla-db" }
+gunpla-store = { path = "../../crates/gunpla-store" }
 unicode-normalization = "0.1"
+async-trait = "0.1"
+tempfile = "3"
 
 [dev-dependencies]
 tokio = { version = "1.0", features = ["macros", "rt-multi-thread", "time"] }
-sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "postgres"] }
+sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "postgres", "migrate"] }
 tempfile = "3"
 wiremock = "0.5"

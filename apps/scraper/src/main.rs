@@ -3,6 +3,7 @@ use gunpla_scraper::crawl::{self, CrawlOpts};
 use gunpla_scraper::http;
 use gunpla_scraper::names::{self, NamesOpts};
 use gunpla_scraper::pages::{self, PagesOpts};
+use gunpla_scraper::publish;
 use gunpla_scraper::steps::{self, Detector, StepsOpts};
 use gunpla_db::connect;
 use std::time::Duration;
@@ -43,6 +44,10 @@ enum Commands {
         batch: usize,
         #[arg(long)]
         limit: Option<i64>,
+    },
+    Publish {
+        #[arg(long)]
+        kit: i64,
     },
 }
 
@@ -113,6 +118,9 @@ async fn main() -> anyhow::Result<()> {
                 },
             )
             .await?;
+        }
+        Commands::Publish { kit } => {
+            publish::run(&pool, &repo_root, kit).await?;
         }
     }
 
