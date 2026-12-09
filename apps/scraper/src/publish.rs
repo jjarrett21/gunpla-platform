@@ -186,7 +186,7 @@ async fn upload_cropped(
 }
 
 async fn object_key_still_referenced(pool: &PgPool, key: &str) -> anyhow::Result<bool> {
-  let referenced: bool = sqlx::query_scalar(
+    let referenced: bool = sqlx::query_scalar(
         r#"
         SELECT EXISTS (
             SELECT 1 FROM step_images WHERE object_key = $1
@@ -201,9 +201,58 @@ async fn object_key_still_referenced(pool: &PgPool, key: &str) -> anyhow::Result
     Ok(referenced)
 }
 
-async fn delete_stale_keys_async(pool: &PgPool, store: &dyn Store, stale: &[String]) {
+async fn lock_session_holds_publish_lock(
+    lock_conn: &mut PgConnection,
+    kit_id: i64,
+) -> anyhow::Result<bool> {
+    let lock_id = kit_publish_lock_id(kit_id);
+    let held: bool = sqlx::query_scalar(
+        r#"
+        SELECT EXISTS (
+            SELECT 1 FROM pg_locks
+            WHERE locktype = 'advisory'
+              AND objsubid = 1
+              AND pid = pg_backend_pid()
+              AND granted
+              AND classid = ($1::bigint >> 32)::integer
+              AND objid = ($1::bigint & 4294967295)::integer
+        )
+        "#,
+    )
+    .bind(lock_id)
+    .fetch_one(lock_conn)
+    .await?;
+    Ok(held)
+}
+
+async fn delete_stale_keys_async(
+    publish_pool: &PgPool,
+    lock_conn: &mut PgConnection,
+    kit_id: i64,
+    store: &dyn Store,
+    stale: &[String],
+) {
+    if stale.is_empty() {
+        return;
+    }
+    match lock_session_holds_publish_lock(lock_conn, kit_id).await {
+        Ok(true) => {}
+        Ok(false) => {
+            eprintln!(
+                "warning: skipping stale-object cleanup for kit {kit_id}: publish lock no longer held on lock session"
+            );
+            return;
+        }
+        Err(e) => {
+            eprintln!(
+                "warning: skipping stale-object cleanup for kit {kit_id}: cannot verify publish lock: {e:#}"
+            );
+            return;
+        }
+    }
+
     for key in stale {
-        match object_key_still_referenced(pool, key).await {
+        match object_key_still_referenced(publish_pool, key).await {
             Ok(true) => {
                 eprintln!("warning: skipping stale delete for {key}: object still referenced in database");
                 continue;
@@ -256,7 +305,7 @@ async fn publish_inner(
     repo_root: &Path,
     kit_id: i64,
     store: &dyn Store,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Vec<String>> {
     let pages = pages_for_kit(read_pool, kit_id).await?;
     if pages.is_empty() {
         bail!("kit {kit_id} has no pages");
@@ -286,31 +335,36 @@ async fn publish_inner(
     )
     .await?;
 
-    delete_stale_keys_async(publish_pool, store, &stale).await;
-    Ok(())
+    Ok(stale)
 }
 
 pub async fn publish_with_store(
     read_pool: &PgPool,
     publish_pool: &PgPool,
-    publish_database_url: &str,
     repo_root: &Path,
     kit_id: i64,
     store: &dyn Store,
 ) -> anyhow::Result<()> {
-    let mut lock_conn = PgConnection::connect(publish_database_url)
-        .await
-        .context("connect publish lock session")?;
+    let mut lock_conn =
+        PgConnection::connect_with(publish_pool.connect_options().as_ref())
+            .await
+            .context("connect publish lock session")?;
     acquire_kit_publish_lock(&mut lock_conn, kit_id).await?;
 
     let result = publish_inner(read_pool, publish_pool, repo_root, kit_id, store).await;
 
+    if let Ok(ref stale) = result {
+        delete_stale_keys_async(publish_pool, &mut lock_conn, kit_id, store, stale).await;
+    }
+
     if let Err(e) = release_kit_publish_lock(&mut lock_conn, kit_id).await {
         eprintln!("warning: failed to release kit publish lock for {kit_id}: {e:#}");
     }
-    lock_conn.close().await?;
+    if let Err(e) = lock_conn.close().await {
+        eprintln!("warning: failed to close publish lock session for kit {kit_id}: {e:#}");
+    }
 
-    result
+    result.map(|_| ())
 }
 
 pub async fn run(read_pool: &PgPool, repo_root: &Path, kit_id: i64) -> anyhow::Result<()> {
@@ -326,7 +380,6 @@ pub async fn run(read_pool: &PgPool, repo_root: &Path, kit_id: i64) -> anyhow::R
     publish_with_store(
         read_pool,
         &publish_pool,
-        &publish_url,
         repo_root,
         kit_id,
         store.as_ref(),

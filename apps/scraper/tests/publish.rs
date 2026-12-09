@@ -6,11 +6,11 @@ use gunpla_db::{
     StepImage,
 };
 use gunpla_scraper::pages::repo_root;
-use gunpla_scraper::publish::{
-    kit_publish_lock_id, publish_with_store, try_acquire_kit_publish_lock,
-};
+use gunpla_scraper::publish::{kit_publish_lock_id, publish_with_store};
 use gunpla_store::{FsStore, Store};
-use sqlx::PgPool;
+use sqlx::postgres::PgConnection;
+use sqlx::{Connection, PgPool};
+use std::time::Duration;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -129,10 +129,6 @@ async fn snapshot_published(pool: &PgPool, store: &FsStore, kit_id: i64) -> Publ
     }
 }
 
-fn publish_db_url() -> String {
-    std::env::var("DATABASE_URL").expect("DATABASE_URL for sqlx::test")
-}
-
 fn assert_pages_equal(a: &[Page], b: &[Page]) {
     assert_eq!(a.len(), b.len());
     for (left, right) in a.iter().zip(b) {
@@ -191,7 +187,7 @@ async fn publish_writes_objects_and_rows(pool: PgPool) -> sqlx::Result<()> {
         root: store_dir.path().to_path_buf(),
     };
 
-    publish_with_store(&pool, &pool, &publish_db_url(), &repo_root, kit_id, &store)
+    publish_with_store(&pool, &pool, &repo_root, kit_id, &store)
         .await
         .unwrap();
 
@@ -211,38 +207,53 @@ async fn publish_writes_objects_and_rows(pool: PgPool) -> sqlx::Result<()> {
 }
 
 #[sqlx::test(migrations = "../../crates/gunpla-db/migrations")]
-async fn kit_publish_lock_held_blocks_try_lock(pool: PgPool) -> sqlx::Result<()> {
+async fn publish_blocks_while_kit_lock_held_externally(pool: PgPool) -> sqlx::Result<()> {
     let kit_id = 9202_i64;
+    let _seed = seed_publishable_kit(&pool, kit_id).await;
+    let repo_root = repo_root();
+    let store_dir = tempdir().unwrap();
+    let store = FsStore {
+        root: store_dir.path().to_path_buf(),
+    };
+
     let lock_id = kit_publish_lock_id(kit_id);
-
-    let mut conn1 = pool.acquire().await.unwrap();
-    sqlx::query("SELECT pg_advisory_lock($1::bigint)")
-        .bind(lock_id)
-        .execute(&mut *conn1)
-        .await?;
-
-    let mut conn2 = pool.acquire().await.unwrap();
-    assert!(
-        !try_acquire_kit_publish_lock(&mut conn2, kit_id)
+    let connect_opts = pool.connect_options();
+    let (holder_ready_tx, holder_ready_rx) = tokio::sync::oneshot::channel();
+    let holder = tokio::spawn(async move {
+        let mut holder_conn = PgConnection::connect_with(connect_opts.as_ref())
             .await
-            .unwrap()
+            .expect("holder lock session");
+        sqlx::query("SELECT pg_advisory_lock($1::bigint)")
+            .bind(lock_id)
+            .execute(&mut holder_conn)
+            .await
+            .expect("acquire external kit lock");
+        holder_ready_tx.send(()).ok();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        sqlx::query("SELECT pg_advisory_unlock($1::bigint)")
+            .bind(lock_id)
+            .execute(&mut holder_conn)
+            .await
+            .expect("release external kit lock");
+        holder_conn.close().await.ok();
+    });
+
+    holder_ready_rx.await.expect("holder acquired lock");
+
+    let blocked = tokio::time::timeout(
+        Duration::from_millis(400),
+        publish_with_store(&pool, &pool, &repo_root, kit_id, &store),
+    )
+    .await;
+    assert!(
+        blocked.is_err(),
+        "publish_with_store should wait while another session holds the kit lock"
     );
 
-    sqlx::query("SELECT pg_advisory_unlock($1::bigint)")
-        .bind(lock_id)
-        .execute(&mut *conn1)
-        .await?;
-
-    assert!(
-        try_acquire_kit_publish_lock(&mut conn2, kit_id)
-            .await
-            .unwrap()
-    );
-    sqlx::query("SELECT pg_advisory_unlock($1::bigint)")
-        .bind(lock_id)
-        .execute(&mut *conn2)
-        .await?;
-
+    holder.await.expect("holder task");
+    publish_with_store(&pool, &pool, &repo_root, kit_id, &store)
+        .await
+        .expect("publish succeeds after external lock released");
     Ok(())
 }
 
@@ -257,7 +268,7 @@ async fn republish_deletes_stale_objects(pool: PgPool) -> sqlx::Result<()> {
         root: store_dir.path().to_path_buf(),
     };
 
-    publish_with_store(&pool, &pool, &publish_db_url(), &repo_root, kit_id, &store)
+    publish_with_store(&pool, &pool, &repo_root, kit_id, &store)
         .await
         .unwrap();
     let first = build_data(&pool, kit_id).await.unwrap().unwrap();
@@ -274,7 +285,7 @@ async fn republish_deletes_stale_objects(pool: PgPool) -> sqlx::Result<()> {
     ];
     replace_steps(&pool, kit_id, &steps).await.unwrap();
 
-    publish_with_store(&pool, &pool, &publish_db_url(), &repo_root, kit_id, &store)
+    publish_with_store(&pool, &pool, &repo_root, kit_id, &store)
         .await
         .unwrap();
     let second = build_data(&pool, kit_id).await.unwrap().unwrap();
@@ -301,7 +312,7 @@ async fn failed_upload_keeps_previous_version(pool: PgPool) -> sqlx::Result<()> 
         root: store_dir.path().to_path_buf(),
     };
 
-    publish_with_store(&pool, &pool, &publish_db_url(), &repo_root, kit_id, &inner)
+    publish_with_store(&pool, &pool, &repo_root, kit_id, &inner)
         .await
         .unwrap();
     let before = snapshot_published(&pool, &inner, kit_id).await;
@@ -314,7 +325,7 @@ async fn failed_upload_keeps_previous_version(pool: PgPool) -> sqlx::Result<()> 
         },
         2,
     );
-    let err = publish_with_store(&pool, &pool, &publish_db_url(), &repo_root, kit_id, &failing)
+    let err = publish_with_store(&pool, &pool, &repo_root, kit_id, &failing)
         .await
         .unwrap_err();
     let msg = format!("{err:#}");
