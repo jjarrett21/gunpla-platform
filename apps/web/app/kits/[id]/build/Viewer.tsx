@@ -48,6 +48,7 @@ export function Viewer({
     (next: number) => {
       const clamped =
         next < 1 ? 1 : next > total ? total : next;
+      setPageOpen(false);
       setStep(clamped);
       setImgFailed(false);
       router.replace(`/kits/${kitId}/build?step=${clamped}`);
@@ -82,11 +83,16 @@ export function Viewer({
     }
   }, [build.steps, step, total]);
 
+  const page = current
+    ? build.pages[String(current.page_no)]
+    : undefined;
+  const overlayActive = pageOpen && Boolean(page);
+
   useEffect(() => {
-    if (pageOpen) {
+    if (overlayActive) {
       overlayRef.current?.focus();
     }
-  }, [pageOpen]);
+  }, [overlayActive]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -94,7 +100,7 @@ export function Viewer({
         router.push(`/kits/${kitId}`);
         return;
       }
-      if (pageOpen) {
+      if (overlayActive) {
         if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
           event.preventDefault();
         }
@@ -108,7 +114,7 @@ export function Viewer({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [goNext, goPrev, kitId, pageOpen, router]);
+  }, [goNext, goPrev, kitId, overlayActive, router]);
 
   const clearSwipe = () => {
     swipeStart.current = null;
@@ -116,7 +122,7 @@ export function Viewer({
   };
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (pageOpen || isInteractiveTarget(event.target)) {
+    if (overlayActive || isInteractiveTarget(event.target)) {
       clearSwipe();
       return;
     }
@@ -125,10 +131,15 @@ export function Viewer({
     }
     swipePointerId.current = event.pointerId;
     swipeStart.current = { x: event.clientX, y: event.clientY };
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      // capture may be unsupported; gesture still cleared on release
+    }
   };
 
   const onPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (pageOpen || isInteractiveTarget(event.target)) {
+    if (isInteractiveTarget(event.target)) {
       clearSwipe();
       return;
     }
@@ -168,9 +179,11 @@ export function Viewer({
     }
   };
 
-  const page = current
-    ? build.pages[String(current.page_no)]
-    : undefined;
+  const onLostPointerCapture = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.pointerId === swipePointerId.current) {
+      clearSwipe();
+    }
+  };
 
   const title = displayTitle(build.kit);
 
@@ -184,7 +197,7 @@ export function Viewer({
 
   return (
     <div className="fixed inset-0 flex flex-col bg-black text-white">
-      <div className="flex min-h-0 flex-1 flex-col" inert={pageOpen || undefined}>
+      <div className="flex min-h-0 flex-1 flex-col" inert={overlayActive || undefined}>
         <header
           className="flex shrink-0 items-center gap-3 px-4 py-3 border-b border-white/10"
           data-viewer-control
@@ -209,6 +222,7 @@ export function Viewer({
           onPointerDown={onPointerDown}
           onPointerUp={onPointerUp}
           onPointerCancel={onPointerCancel}
+          onLostPointerCapture={onLostPointerCapture}
         >
           {current && !imgFailed ? (
             <img
@@ -258,7 +272,8 @@ export function Viewer({
             <button
               ref={wholePageBtnRef}
               type="button"
-              className="rounded-lg px-4 py-2 text-sm font-medium hover:bg-white/10"
+              className="rounded-lg px-4 py-2 text-sm font-medium hover:bg-white/10 disabled:opacity-30"
+              disabled={!page}
               onClick={() => setPageOpen(true)}
               data-viewer-control
             >
@@ -278,7 +293,7 @@ export function Viewer({
         </footer>
       </div>
 
-      {pageOpen && page && current && (
+      {overlayActive && page && current && (
         <button
           ref={overlayRef}
           type="button"
