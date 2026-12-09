@@ -3,7 +3,7 @@ use gunpla_db::{get_kit, pages_for_kit, replace_steps, Kit, Step};
 use serde::Deserialize;
 use sqlx::PgPool;
 use std::collections::hash_map::Entry;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -87,7 +87,15 @@ pub fn sequence_pages(kit_id: i64, pages: &[(i64, Vec<RawStep>)]) -> Vec<Step> {
     let mut sorted_pages: Vec<(i64, Vec<RawStep>)> = pages.to_vec();
     sorted_pages.sort_by_key(|(page_no, _)| *page_no);
 
-    for (page_no, boxes) in &sorted_pages {
+    for (page_no, boxes) in &mut sorted_pages {
+        let mut seen = HashSet::new();
+        boxes.retain(|b| {
+            seen.insert((
+                b.step_no,
+                b.printed,
+                [b.x, b.y, b.w, b.h].map(f64::to_bits),
+            ))
+        });
         let printed_count = boxes.iter().filter(|b| b.printed).count();
         let merge_unprinted = !boxes.is_empty() && printed_count * 2 >= boxes.len();
 
@@ -403,12 +411,33 @@ mod tests {
     }
 
     #[test]
+    fn exact_duplicates_do_not_count_toward_wrapping() {
+        let printed = raw(3, true, "cv");
+        let pages = [(
+            1,
+            vec![
+                printed.clone(),
+                raw(10, false, "cv"),
+                printed,
+                raw(11, false, "cv"),
+            ],
+        )];
+        let steps = sequence_pages(1, &pages);
+        let positions: Vec<_> = steps.iter().map(|s| (s.seq, s.part, s.step_no)).collect();
+        assert_eq!(positions, [(0, 0, 3), (1, 0, 10), (2, 0, 11)]);
+    }
+
+    #[test]
     fn duplicate_printed_on_mostly_unprinted_page() {
+        let distinct_box = RawStep {
+            x: 0.5,
+            ..raw(3, true, "cv")
+        };
         let pages = [(
             1_i64,
             vec![
                 raw(3, true, "cv"),
-                raw(3, true, "cv"),
+                distinct_box,
                 raw(10, false, "cv"),
                 raw(11, false, "cv"),
                 raw(12, false, "cv"),
