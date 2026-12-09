@@ -24,9 +24,7 @@ coverage
 # Build Outputs
 .next/
 out/
-build
-!apps/web/app/kits/*/build/
-!apps/web/app/kits/*/build/**
+/build/
 dist
 
 
@@ -41,6 +39,7 @@ yarn-error.log*
 
 # local pipeline data
 data/
+/data
 
 # Rust
 target/

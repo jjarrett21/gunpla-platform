@@ -7,6 +7,7 @@ import {
   useEffect,
   useRef,
   useState,
+  type CSSProperties,
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import type { Build } from "../../../../lib/api";
@@ -36,7 +37,10 @@ export function Viewer({
   const [imgFailed, setImgFailed] = useState(false);
   const [imgKey, setImgKey] = useState(0);
   const swipeStart = useRef<{ x: number; y: number } | null>(null);
+  const swipePointerId = useRef<number | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
+  const wholePageBtnRef = useRef<HTMLButtonElement>(null);
+  const overlayRef = useRef<HTMLButtonElement>(null);
 
   const current = build.steps[step - 1];
 
@@ -64,6 +68,13 @@ export function Viewer({
     }
   }, [applyStep, step, total]);
 
+  const closeWholePage = useCallback(() => {
+    setPageOpen(false);
+    requestAnimationFrame(() => {
+      wholePageBtnRef.current?.focus();
+    });
+  }, []);
+
   useEffect(() => {
     for (const n of preloadTargets(step, total)) {
       const img = new Image();
@@ -72,15 +83,21 @@ export function Viewer({
   }, [build.steps, step, total]);
 
   useEffect(() => {
+    if (pageOpen) {
+      overlayRef.current?.focus();
+    }
+  }, [pageOpen]);
+
+  useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (pageOpen) {
-        if (event.key === "Escape") {
-          setPageOpen(false);
-        }
-        return;
-      }
       if (event.key === "Escape") {
         router.push(`/kits/${kitId}`);
+        return;
+      }
+      if (pageOpen) {
+        if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+          event.preventDefault();
+        }
         return;
       }
       if (event.key === "ArrowLeft") {
@@ -93,21 +110,33 @@ export function Viewer({
     return () => window.removeEventListener("keydown", onKey);
   }, [goNext, goPrev, kitId, pageOpen, router]);
 
+  const clearSwipe = () => {
+    swipeStart.current = null;
+    swipePointerId.current = null;
+  };
+
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (pageOpen || isInteractiveTarget(event.target)) {
-      swipeStart.current = null;
+      clearSwipe();
       return;
     }
+    if (swipePointerId.current !== null) {
+      return;
+    }
+    swipePointerId.current = event.pointerId;
     swipeStart.current = { x: event.clientX, y: event.clientY };
   };
 
   const onPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (pageOpen || isInteractiveTarget(event.target)) {
-      swipeStart.current = null;
+      clearSwipe();
+      return;
+    }
+    if (event.pointerId !== swipePointerId.current) {
       return;
     }
     const start = swipeStart.current;
-    swipeStart.current = null;
+    clearSwipe();
     if (!start) {
       return;
     }
@@ -133,114 +162,133 @@ export function Viewer({
     }
   };
 
+  const onPointerCancel = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.pointerId === swipePointerId.current) {
+      clearSwipe();
+    }
+  };
+
   const page = current
     ? build.pages[String(current.page_no)]
     : undefined;
 
   const title = displayTitle(build.kit);
 
+  const pageAspect = page ? page.width / page.height : 1;
+  const pageWrapperStyle: CSSProperties | undefined = page
+    ? {
+        aspectRatio: `${page.width} / ${page.height}`,
+        width: `min(100cqw, calc(100cqh * ${pageAspect}))`,
+      }
+    : undefined;
+
   return (
     <div className="fixed inset-0 flex flex-col bg-black text-white">
-      <header
-        className="flex shrink-0 items-center gap-3 px-4 py-3 border-b border-white/10"
-        data-viewer-control
-      >
-        <Link
-          href={`/kits/${kitId}`}
-          className="flex h-10 w-10 items-center justify-center rounded-lg text-xl hover:bg-white/10"
-          aria-label="Close"
+      <div className="flex min-h-0 flex-1 flex-col" inert={pageOpen || undefined}>
+        <header
+          className="flex shrink-0 items-center gap-3 px-4 py-3 border-b border-white/10"
           data-viewer-control
         >
-          ✕
-        </Link>
-        <div className="min-w-0 flex-1 truncate font-medium">{title}</div>
-        <span className="shrink-0 tabular-nums text-sm text-white/80">
-          {step} / {total}
-        </span>
-      </header>
-
-      <div
-        ref={stageRef}
-        className="relative min-h-0 flex-1 flex items-center justify-center px-2"
-        onPointerDown={onPointerDown}
-        onPointerUp={onPointerUp}
-      >
-        {current && !imgFailed ? (
-          <img
-            key={imgKey}
-            src={current.image_url}
-            alt={`Step ${current.step_no}`}
-            className="max-h-full max-w-full object-contain select-none touch-none"
-            draggable={false}
-            onError={() => setImgFailed(true)}
-          />
-        ) : current && imgFailed ? (
-          <button
-            type="button"
-            className="px-6 py-4 text-center text-white/90 hover:text-white"
+          <Link
+            href={`/kits/${kitId}`}
+            className="flex h-10 w-10 items-center justify-center rounded-lg text-xl hover:bg-white/10"
+            aria-label="Close"
             data-viewer-control
-            onClick={() => {
-              setImgFailed(false);
-              setImgKey((k) => k + 1);
-            }}
           >
-            Couldn&apos;t load this step — tap to retry
-          </button>
-        ) : null}
+            ✕
+          </Link>
+          <div className="min-w-0 flex-1 truncate font-medium">{title}</div>
+          <span className="shrink-0 tabular-nums text-sm text-white/80">
+            {step} / {total}
+          </span>
+        </header>
+
+        <div
+          ref={stageRef}
+          className="relative min-h-0 flex-1 flex items-center justify-center px-2"
+          onPointerDown={onPointerDown}
+          onPointerUp={onPointerUp}
+          onPointerCancel={onPointerCancel}
+        >
+          {current && !imgFailed ? (
+            <img
+              key={imgKey}
+              src={current.image_url}
+              alt={`Step ${current.step_no}`}
+              className="max-h-full max-w-full object-contain select-none touch-none"
+              draggable={false}
+              onError={() => setImgFailed(true)}
+            />
+          ) : current && imgFailed ? (
+            <button
+              type="button"
+              className="px-6 py-4 text-center text-white/90 hover:text-white"
+              data-viewer-control
+              onClick={() => {
+                setImgFailed(false);
+                setImgKey((k) => k + 1);
+              }}
+            >
+              Couldn&apos;t load this step — tap to retry
+            </button>
+          ) : null}
+        </div>
+
+        <footer
+          className="flex shrink-0 flex-col gap-3 border-t border-white/10 px-4 py-3"
+          data-viewer-control
+        >
+          <div className="h-1 w-full overflow-hidden rounded-full bg-white/20">
+            <div
+              className="h-full bg-white transition-[width]"
+              style={{ width: `${total > 0 ? (step / total) * 100 : 0}%` }}
+            />
+          </div>
+          <div className="flex items-center justify-between gap-4">
+            <button
+              type="button"
+              className="flex h-12 w-12 items-center justify-center rounded-lg text-2xl hover:bg-white/10 disabled:opacity-30"
+              disabled={step <= 1}
+              onClick={goPrev}
+              aria-label="Previous step"
+              data-viewer-control
+            >
+              ◀
+            </button>
+            <button
+              ref={wholePageBtnRef}
+              type="button"
+              className="rounded-lg px-4 py-2 text-sm font-medium hover:bg-white/10"
+              onClick={() => setPageOpen(true)}
+              data-viewer-control
+            >
+              Whole page
+            </button>
+            <button
+              type="button"
+              className="flex h-12 w-12 items-center justify-center rounded-lg text-2xl hover:bg-white/10 disabled:opacity-30"
+              disabled={step >= total}
+              onClick={goNext}
+              aria-label="Next step"
+              data-viewer-control
+            >
+              ▶
+            </button>
+          </div>
+        </footer>
       </div>
-
-      <footer
-        className="flex shrink-0 flex-col gap-3 border-t border-white/10 px-4 py-3"
-        data-viewer-control
-      >
-        <div className="h-1 w-full overflow-hidden rounded-full bg-white/20">
-          <div
-            className="h-full bg-primary-500 transition-[width]"
-            style={{ width: `${total > 0 ? (step / total) * 100 : 0}%` }}
-          />
-        </div>
-        <div className="flex items-center justify-between gap-4">
-          <button
-            type="button"
-            className="flex h-12 w-12 items-center justify-center rounded-lg text-2xl hover:bg-white/10 disabled:opacity-30"
-            disabled={step <= 1}
-            onClick={goPrev}
-            aria-label="Previous step"
-            data-viewer-control
-          >
-            ◀
-          </button>
-          <button
-            type="button"
-            className="rounded-lg px-4 py-2 text-sm font-medium hover:bg-white/10"
-            onClick={() => setPageOpen(true)}
-            data-viewer-control
-          >
-            Whole page
-          </button>
-          <button
-            type="button"
-            className="flex h-12 w-12 items-center justify-center rounded-lg text-2xl hover:bg-white/10 disabled:opacity-30"
-            disabled={step >= total}
-            onClick={goNext}
-            aria-label="Next step"
-            data-viewer-control
-          >
-            ▶
-          </button>
-        </div>
-      </footer>
 
       {pageOpen && page && current && (
         <button
+          ref={overlayRef}
           type="button"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/95 p-4"
-          onClick={() => setPageOpen(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/95 p-4 [container-type:size]"
+          onClick={closeWholePage}
           aria-label="Close whole page view"
         >
           <div
-            className="relative w-full max-w-4xl pointer-events-none"
-            style={{ aspectRatio: `${page.width} / ${page.height}` }}
+            className="relative pointer-events-none"
+            style={pageWrapperStyle}
           >
             <img
               src={page.image_url}
