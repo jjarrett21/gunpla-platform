@@ -240,13 +240,18 @@ pub async fn run(pool: &PgPool, opts: StepsOpts, repo_root: &Path) -> anyhow::Re
         kits_with_pages(pool, limit).await?
     };
 
+    let mut failures = 0usize;
     for kit in kits {
         let result = process_kit(pool, repo_root, &kit, opts.detector, single_kit).await;
         if single_kit {
             result?;
         } else if let Err(e) = result {
             eprintln!("steps failed for kit {}: {e:#}", kit.id);
+            failures += 1;
         }
+    }
+    if failures > 0 {
+        bail!("steps failed for {failures} kit(s)");
     }
     Ok(())
 }
