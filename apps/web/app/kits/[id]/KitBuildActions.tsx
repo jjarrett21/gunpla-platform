@@ -17,6 +17,8 @@ export function KitBuildActions({
     const seq = loadProgress(kitId);
     if (seq !== null && seq > 0) {
       setContinueStep(seq + 1);
+    } else {
+      setContinueStep(null);
     }
   }, [kitId]);
 

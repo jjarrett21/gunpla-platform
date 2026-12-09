@@ -39,6 +39,9 @@ describe("loadProgress / saveProgress", () => {
 
     storage.set("gunpla:progress:3", "1.5");
     expect(loadProgress(3)).toBeNull();
+
+    storage.set("gunpla:progress:4", "9007199254740993");
+    expect(loadProgress(4)).toBeNull();
   });
 
   it("progress survives throwing localStorage", () => {

@@ -8,7 +8,12 @@ function parseStoredSeq(raw: string | null): number | null {
     return null;
   }
   const n = Number(raw);
-  if (!Number.isInteger(n) || n < 0) {
+  if (
+    !Number.isSafeInteger(n) ||
+    n < 0 ||
+    String(n) !== raw ||
+    !Number.isSafeInteger(n + 1)
+  ) {
     return null;
   }
   return n;

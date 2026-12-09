@@ -69,87 +69,77 @@ const ManualIcon = () => (
 function KitCard({ kit, index }: { kit: Kit; index: number }) {
   const title = displayTitle(kit);
   return (
-    <Link
-      href={`/kits/${kit.id}`}
-      className="card p-0 overflow-hidden group block"
+    <div
+      className="card p-0 overflow-hidden group"
       style={{ animationDelay: `${index * 50}ms` }}
     >
-      <div className="relative h-48 bg-gray-100 overflow-hidden">
-        <span className="absolute inset-0 flex items-center justify-center text-4xl font-black text-gray-300">
-          {kit.grade ?? "KIT"}
-        </span>
-        {kit.image_url && (
-          <img
-            src={kit.image_url}
-            alt={title}
-            onError={(e) => {
-              e.currentTarget.style.display = "none";
-            }}
-            className="relative w-full h-full object-cover group-hover:scale-110 transition-transform duration-500"
-          />
-        )}
-        <div className="absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300" />
-        {kit.has_manual && (
-          <span className="absolute top-3 right-3 px-2 py-1 bg-green-600 text-white text-xs font-bold rounded-full shadow">
-            Manual ready
+      <Link href={`/kits/${kit.id}`} className="block">
+        <div className="relative h-48 bg-gray-100 overflow-hidden">
+          <span className="absolute inset-0 flex items-center justify-center text-4xl font-black text-gray-300">
+            {kit.grade ?? "KIT"}
           </span>
-        )}
-      </div>
-
-      <div className="p-6">
-        <h3 className="text-lg font-bold text-gray-900 mb-1 line-clamp-2 group-hover:text-primary-600 transition-colors">
-          {title}
-        </h3>
-        {kit.name_en && (
-          <p className="text-sm text-gray-500 mb-3 line-clamp-2">{kit.name}</p>
-        )}
-
-        <div className="flex flex-wrap gap-2 mb-3">
-          {kit.grade && (
-            <span className="px-2 py-1 bg-blue-100 text-blue-800 text-xs font-semibold rounded-full">
-              {kit.grade}
+          {kit.image_url && (
+            <img
+              src={kit.image_url}
+              alt={title}
+              onError={(e) => {
+                e.currentTarget.style.display = "none";
+              }}
+              className="relative w-full h-full object-cover group-hover:scale-110 transition-transform duration-500"
+            />
+          )}
+          <div className="absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300" />
+          {kit.has_manual && (
+            <span className="absolute top-3 right-3 px-2 py-1 bg-green-600 text-white text-xs font-bold rounded-full shadow">
+              Manual ready
             </span>
           )}
         </div>
 
-        <div className="space-y-2 text-sm text-gray-600 mb-4">
-          <div className="flex items-center justify-between">
-            <span className="font-medium">Series:</span>
-            <span className="text-right">{kit.series}</span>
-          </div>
-        </div>
+        <div className="p-6 pb-4">
+          <h3 className="text-lg font-bold text-gray-900 mb-1 line-clamp-2 group-hover:text-primary-600 transition-colors">
+            {title}
+          </h3>
+          {kit.name_en && (
+            <p className="text-sm text-gray-500 mb-3 line-clamp-2">{kit.name}</p>
+          )}
 
-        <div className="flex items-center justify-between pt-4 border-t border-gray-100">
-          <div className="flex space-x-3">
-            {kit.pdf_url && (
-              <span
-                role="link"
-                onClick={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  window.open(kit.pdf_url!, "_blank", "noopener,noreferrer");
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    window.open(kit.pdf_url!, "_blank", "noopener,noreferrer");
-                  }
-                }}
-                tabIndex={0}
-                className="flex items-center space-x-1 text-green-600 hover:text-green-800 text-sm font-medium transition-colors cursor-pointer"
-              >
-                <ManualIcon />
-                <span>Manual</span>
+          <div className="flex flex-wrap gap-2 mb-3">
+            {kit.grade && (
+              <span className="px-2 py-1 bg-blue-100 text-blue-800 text-xs font-semibold rounded-full">
+                {kit.grade}
               </span>
             )}
           </div>
-          {kit.release_date && (
-            <span className="text-xs text-gray-400">{kit.release_date}</span>
+
+          <div className="space-y-2 text-sm text-gray-600">
+            <div className="flex items-center justify-between">
+              <span className="font-medium">Series:</span>
+              <span className="text-right">{kit.series}</span>
+            </div>
+          </div>
+        </div>
+      </Link>
+
+      <div className="flex items-center justify-between px-6 pb-6 pt-4 border-t border-gray-100 mx-6">
+        <div className="flex space-x-3">
+          {kit.pdf_url && (
+            <a
+              href={kit.pdf_url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex items-center space-x-1 text-green-600 hover:text-green-800 text-sm font-medium transition-colors"
+            >
+              <ManualIcon />
+              <span>Manual</span>
+            </a>
           )}
         </div>
+        {kit.release_date && (
+          <span className="text-xs text-gray-400">{kit.release_date}</span>
+        )}
       </div>
-    </Link>
+    </div>
   );
 }
 
