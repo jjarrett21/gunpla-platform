@@ -378,6 +378,11 @@ pub async fn replace_steps(pool: &PgPool, kit_id: i64, steps: &[Step]) -> anyhow
         .await?;
     }
 
+    sqlx::query("UPDATE kits SET manual_ready_at = NULL WHERE id = $1")
+        .bind(kit_id)
+        .execute(&mut *tx)
+        .await?;
+
     tx.commit().await?;
     Ok(())
 }
@@ -580,33 +585,47 @@ pub async fn build_data(
     pool: &PgPool,
     kit_id: i64,
 ) -> anyhow::Result<Option<(Kit, Vec<Step>, Vec<StepImage>, Vec<PageImage>)>> {
-    let Some(kit) = get_kit(pool, kit_id).await? else {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *tx)
+        .await?;
+
+    let kit = sqlx::query_as::<_, Kit>("SELECT * FROM kits WHERE id = $1")
+        .bind(kit_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+    let Some(kit) = kit else {
+        tx.rollback().await?;
         return Ok(None);
     };
     if kit.manual_ready_at.is_none() {
+        tx.rollback().await?;
         return Ok(None);
     }
+    let kit = kit_with_flags(kit);
 
     let steps = sqlx::query_as::<_, Step>(
         "SELECT * FROM steps WHERE kit_id = $1 ORDER BY seq, part",
     )
     .bind(kit_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await?;
 
     let step_images = sqlx::query_as::<_, StepImage>(
         "SELECT * FROM step_images WHERE kit_id = $1 ORDER BY seq",
     )
     .bind(kit_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await?;
 
     let page_images = sqlx::query_as::<_, PageImage>(
         "SELECT * FROM page_images WHERE kit_id = $1 ORDER BY page_no",
     )
     .bind(kit_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await?;
 
+    tx.commit().await?;
     Ok(Some((kit, steps, step_images, page_images)))
 }

@@ -1,6 +1,6 @@
 use chrono::Utc;
 use gunpla_db::{
-    build_data, publish_kit, upsert_kit, Kit, Step, StepImage,
+    build_data, publish_kit, replace_steps, upsert_kit, Kit, Step, StepImage,
 };
 use sqlx::PgPool;
 
@@ -182,5 +182,32 @@ async fn wrapped_parts_share_seq(pool: PgPool) -> sqlx::Result<()> {
         .map(|s| s.part)
         .collect();
     assert_eq!(parts, vec![0, 1]);
+    Ok(())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn replace_steps_unpublishes_ready_kit(pool: PgPool) -> sqlx::Result<()> {
+    let kit_id = 9006_i64;
+    upsert_kit(&pool, &sample_kit(kit_id)).await.unwrap();
+
+    let steps = vec![
+        step(kit_id, 0, 0, 1, 1),
+        step(kit_id, 1, 0, 1, 2),
+        step(kit_id, 2, 0, 2, 3),
+    ];
+    let step_images = vec![
+        step_image(kit_id, 0, "kits/9006/steps/0-aaaaaaaa.webp"),
+        step_image(kit_id, 1, "kits/9006/steps/1-bbbbbbbb.webp"),
+        step_image(kit_id, 2, "kits/9006/steps/2-cccccccc.webp"),
+    ];
+    publish_kit(&pool, kit_id, &[], &steps, &step_images, &[])
+        .await
+        .unwrap();
+    assert!(build_data(&pool, kit_id).await.unwrap().is_some());
+
+    let redetected = vec![step(kit_id, 0, 0, 1, 1), step(kit_id, 1, 0, 1, 2)];
+    replace_steps(&pool, kit_id, &redetected).await.unwrap();
+
+    assert!(build_data(&pool, kit_id).await.unwrap().is_none());
     Ok(())
 }
