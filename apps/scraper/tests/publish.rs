@@ -10,10 +10,10 @@ use gunpla_scraper::publish::{kit_publish_lock_id, publish_with_store};
 use gunpla_store::{FsStore, Store};
 use sqlx::postgres::PgConnection;
 use sqlx::{Connection, PgPool};
-use std::time::Duration;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 use tempfile::{tempdir, TempDir};
 
 fn sample_kit(id: i64) -> Kit {
@@ -217,42 +217,54 @@ async fn publish_blocks_while_kit_lock_held_externally(pool: PgPool) -> sqlx::Re
     };
 
     let lock_id = kit_publish_lock_id(kit_id);
-    let connect_opts = pool.connect_options();
-    let (holder_ready_tx, holder_ready_rx) = tokio::sync::oneshot::channel();
-    let holder = tokio::spawn(async move {
-        let mut holder_conn = PgConnection::connect_with(connect_opts.as_ref())
-            .await
-            .expect("holder lock session");
-        sqlx::query("SELECT pg_advisory_lock($1::bigint)")
-            .bind(lock_id)
-            .execute(&mut holder_conn)
-            .await
-            .expect("acquire external kit lock");
-        holder_ready_tx.send(()).ok();
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        sqlx::query("SELECT pg_advisory_unlock($1::bigint)")
-            .bind(lock_id)
-            .execute(&mut holder_conn)
-            .await
-            .expect("release external kit lock");
-        holder_conn.close().await.ok();
+    let mut holder = PgConnection::connect_with(pool.connect_options().as_ref()).await?;
+    sqlx::query("SELECT pg_advisory_lock($1::bigint)")
+        .bind(lock_id)
+        .execute(&mut holder)
+        .await?;
+
+    let publish = tokio::spawn(async move {
+        publish_with_store(&pool, &pool, &repo_root, kit_id, &store).await
     });
 
-    holder_ready_rx.await.expect("holder acquired lock");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                r#"
+                SELECT EXISTS (
+                    SELECT 1 FROM pg_locks
+                    WHERE locktype = 'advisory'
+                      AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                      AND objsubid = 1
+                      AND pid <> pg_backend_pid()
+                      AND NOT granted
+                      AND classid::bigint = (($1::bigint >> 32) & 4294967295)
+                      AND objid::bigint = ($1::bigint & 4294967295)
+                )
+                "#,
+            )
+            .bind(lock_id)
+            .fetch_one(&mut holder)
+            .await?;
+            if waiting {
+                return Ok::<_, sqlx::Error>(());
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("publisher should appear in pg_locks waiting for the kit lock")?;
 
-    let blocked = tokio::time::timeout(
-        Duration::from_millis(400),
-        publish_with_store(&pool, &pool, &repo_root, kit_id, &store),
-    )
-    .await;
     assert!(
-        blocked.is_err(),
-        "publish_with_store should wait while another session holds the kit lock"
+        store_dir.path().read_dir().unwrap().next().is_none(),
+        "publisher must not write objects before acquiring the kit lock"
     );
 
-    holder.await.expect("holder task");
-    publish_with_store(&pool, &pool, &repo_root, kit_id, &store)
+    holder.close().await?;
+    tokio::time::timeout(Duration::from_secs(30), publish)
         .await
+        .expect("publisher should finish after the holder closes")
+        .expect("publisher task should finish without panicking")
         .expect("publish succeeds after external lock released");
     Ok(())
 }

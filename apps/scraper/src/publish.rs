@@ -214,8 +214,8 @@ async fn lock_session_holds_publish_lock(
               AND objsubid = 1
               AND pid = pg_backend_pid()
               AND granted
-              AND classid = ($1::bigint >> 32)::integer
-              AND objid = ($1::bigint & 4294967295)::integer
+              AND classid::bigint = (($1::bigint >> 32) & 4294967295)
+              AND objid::bigint = ($1::bigint & 4294967295)
         )
         "#,
     )
@@ -385,4 +385,23 @@ pub async fn run(read_pool: &PgPool, repo_root: &Path, kit_id: i64) -> anyhow::R
         store.as_ref(),
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[sqlx::test(migrations = false)]
+    async fn lock_probe_accepts_high_bits_in_both_key_halves(pool: PgPool) -> anyhow::Result<()> {
+        let kit_id = i64::MIN + (1_i64 << 31);
+        let lock_id = kit_publish_lock_id(kit_id) as u64;
+        assert!((lock_id >> 32) > (1_u64 << 31));
+        assert!((lock_id & 0xffff_ffff) > (1_u64 << 31));
+
+        let mut conn = PgConnection::connect_with(pool.connect_options().as_ref()).await?;
+        acquire_kit_publish_lock(&mut conn, kit_id).await?;
+        assert!(lock_session_holds_publish_lock(&mut conn, kit_id).await?);
+        conn.close().await?;
+        Ok(())
+    }
 }
