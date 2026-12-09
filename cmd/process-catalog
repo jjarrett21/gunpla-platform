@@ -42,28 +42,30 @@ if [[ -n "${PUBLISH_DATABASE_URL+x}" && -z "${PUBLISH_DATABASE_URL}" ]]; then
 fi
 
 pub_url="${PUBLISH_DATABASE_URL-}"
-publish_env_args=()
-if [[ -n "${pub_url}" ]]; then
-  publish_env_args+=("PUBLISH_DATABASE_URL=${pub_url}")
-fi
 unset PUBLISH_DATABASE_URL
 
+bucket_env=()
 while IFS= read -r bucket_name; do
   [[ "${bucket_name}" == BUCKET_* ]] || continue
-  bucket_val="${!bucket_name-}"
-  publish_env_args+=("${bucket_name}=${bucket_val}")
+  bucket_env+=("${bucket_name}=${!bucket_name}")
   unset "${bucket_name}"
 done <<EOF
 $(compgen -e)
 EOF
 
-with_publish_env() {
-  if [[ ${#publish_env_args[@]} -eq 0 ]]; then
-    "$@"
-  else
-    env "${publish_env_args[@]}" "$@"
+with_publish_url() (
+  if [[ -n "${pub_url}" ]]; then
+    export PUBLISH_DATABASE_URL="${pub_url}"
   fi
-}
+  exec "$@"
+)
+
+with_publish_env() (
+  for assignment in ${bucket_env[@]+"${bucket_env[@]}"}; do
+    export "${assignment}"
+  done
+  with_publish_url "$@"
+)
 
 fail_write() {
   local kit_id="$1"
@@ -108,7 +110,7 @@ fi
 
 pending_err="${ROOT}/data/catalog-pending.err"
 ids=""
-if ! ids=$(with_publish_env "${SCRAPER}" "${pending_args[@]}" 2>"${pending_err}"); then
+if ! ids=$(with_publish_url "${SCRAPER}" "${pending_args[@]}" 2>"${pending_err}"); then
   cat "${pending_err}" >&2
   echo "pending failed" >&2
   exit 1
@@ -168,7 +170,8 @@ append_tsv() {
 
 append_review() {
   local kit_id="$1"
-  if ! echo "${kit_id}" >>"${ROOT}/data/catalog-review.txt"; then
+  local status="${2-}"
+  if ! printf '%s\n' "${kit_id}${status:+$'\t'${status}}" >>"${ROOT}/data/catalog-review.txt"; then
     echo "error: failed to append catalog-review for kit ${kit_id}" >&2
     exit 1
   fi
@@ -215,7 +218,9 @@ while IFS= read -r id; do
 
   count_steps "${id}" "${log}"
   steps="${STEPS}"
-  append_tsv "${id}"$'\t'"${stage_failed}"-failed$'\t'"${steps}" "${id}"
+  status="${stage_failed}-failed"
+  append_tsv "${id}"$'\t'"${status}"$'\t'"${steps}" "${id}"
+  append_review "${id}" "${status}"
 done <<EOF
 ${ids}
 EOF
