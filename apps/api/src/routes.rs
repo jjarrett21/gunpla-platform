@@ -146,11 +146,11 @@ fn build_steps_response(steps: &[Step], step_images: &[gunpla_db::StepImage]) ->
 
 fn object_key_from_uri(uri: &Uri) -> Option<String> {
     let path = uri.path();
-    let raw = path
-        .strip_prefix("/files/")
-        .map(|segment| segment.trim_start_matches('/'))
-        .unwrap_or_else(|| path.trim_start_matches('/'));
-    if raw.is_empty() {
+    if path == "/files" {
+        return None;
+    }
+    let raw = path.strip_prefix("/files/")?;
+    if raw.is_empty() || raw.starts_with('/') || raw.starts_with("files/") {
         return None;
     }
     percent_decode_str(raw)
@@ -159,13 +159,19 @@ fn object_key_from_uri(uri: &Uri) -> Option<String> {
         .map(|key| key.into_owned())
 }
 
+fn files_noindex_layer() -> SetResponseHeaderLayer<HeaderValue> {
+    SetResponseHeaderLayer::overriding(
+        HeaderName::from_static("x-robots-tag"),
+        HeaderValue::from_static(ROBOTS_NOINDEX),
+    )
+}
+
 fn files_router() -> Router<AppState> {
     Router::new()
-        .route("/*key", get(serve_object_file))
-        .layer(SetResponseHeaderLayer::overriding(
-            HeaderName::from_static("x-robots-tag"),
-            HeaderValue::from_static(ROBOTS_NOINDEX),
-        ))
+        .route("/files", get(serve_object_file))
+        .route("/files/", get(serve_object_file))
+        .route("/files/*key", get(serve_object_file))
+        .layer(files_noindex_layer())
 }
 
 pub fn router() -> Router<AppState> {
@@ -175,7 +181,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/kits/:id", get(get_kit_handler))
         .route("/api/v1/kits/:id/steps", get(list_kit_steps_handler))
         .route("/api/v1/kits/:id/build", get(get_kit_build_handler))
-        .nest("/files", files_router())
+        .merge(files_router())
 }
 
 async fn health_check() -> Json<HealthResponse> {

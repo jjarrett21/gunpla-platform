@@ -499,6 +499,84 @@ async fn files_store_get_error_has_noindex_no_cache(pool: PgPool) -> sqlx::Resul
 }
 
 #[sqlx::test(migrations = "../../crates/gunpla-db/migrations")]
+async fn files_rejects_double_slash_alias(pool: PgPool) -> sqlx::Result<()> {
+    let (_dir, store) = temp_fs_store();
+    let key = "kits/42/steps/1-abcdef12.webp";
+    store
+        .put(key, b"webp-bytes".to_vec(), "image/webp")
+        .await
+        .unwrap();
+
+    let router = test_router(pool, store);
+
+    let response = router
+        .oneshot(
+            Request::builder()
+                .uri("/files//kits/42/steps/1-abcdef12.webp")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        response.headers().get("x-robots-tag").unwrap(),
+        "noindex"
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../crates/gunpla-db/migrations")]
+async fn files_rejects_duplicate_files_prefix(pool: PgPool) -> sqlx::Result<()> {
+    let (_dir, store) = temp_fs_store();
+    let key = "kits/42/steps/1-abcdef12.webp";
+    store
+        .put(key, b"webp-bytes".to_vec(), "image/webp")
+        .await
+        .unwrap();
+
+    let router = test_router(pool, store);
+
+    let response = router
+        .oneshot(
+            Request::builder()
+                .uri("/files/files/kits/42/steps/1-abcdef12.webp")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        response.headers().get("x-robots-tag").unwrap(),
+        "noindex"
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../crates/gunpla-db/migrations")]
+async fn files_empty_key_returns_tagged_404(pool: PgPool) -> sqlx::Result<()> {
+    let (_dir, store) = temp_fs_store();
+    let router = test_router(pool, store);
+
+    for uri in ["/files/", "/files"] {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder().uri(uri).body(Body::empty()).unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "uri {uri}");
+        assert_eq!(
+            response.headers().get("x-robots-tag").unwrap(),
+            "noindex"
+        );
+    }
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../crates/gunpla-db/migrations")]
 async fn files_invalid_utf8_percent_encoding_returns_404(pool: PgPool) -> sqlx::Result<()> {
     let (_dir, store) = temp_fs_store();
     let router = test_router(pool, store);
