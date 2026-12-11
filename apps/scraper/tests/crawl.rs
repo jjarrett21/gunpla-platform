@@ -180,6 +180,7 @@ async fn limit_counts_new_upserts_only(pool: PgPool) -> sqlx::Result<()> {
             crawled_at: chrono::Utc::now(),
             manual_ready_at: None,
             has_manual: false,
+            step_count: 0,
         };
         gunpla_db::upsert_kit(&pool, &kit).await.unwrap();
     }

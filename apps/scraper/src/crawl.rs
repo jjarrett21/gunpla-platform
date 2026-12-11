@@ -92,6 +92,7 @@ pub async fn run<S: PageSource>(src: &S, pool: &PgPool, opts: CrawlOpts) -> anyh
                 crawled_at: Utc::now(),
                 manual_ready_at: None,
                 has_manual: false,
+                step_count: 0,
             };
 
             upsert_kit(pool, &kit).await?;

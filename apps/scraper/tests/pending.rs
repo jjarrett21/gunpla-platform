@@ -20,6 +20,7 @@ fn sample_kit(id: i64, pdf: bool, gunpla: bool) -> Kit {
         crawled_at: Utc::now(),
         manual_ready_at: None,
         has_manual: false,
+        step_count: 0,
     }
 }
 

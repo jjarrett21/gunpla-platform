@@ -1,5 +1,5 @@
 use chrono::Utc;
-use gunpla_db::{upsert_kit, Kit};
+use gunpla_db::{get_kit, list_kits, replace_steps, upsert_kit, Kit, KitQuery, Step};
 use sqlx::PgPool;
 
 fn wing_zero_kit(id: i64) -> Kit {
@@ -19,7 +19,268 @@ fn wing_zero_kit(id: i64) -> Kit {
         crawled_at: Utc::now(),
         manual_ready_at: None,
         has_manual: false,
+        step_count: 0,
     }
+}
+
+async fn seed_acceptance_kits(pool: &PgPool) {
+    let specs: [(i64, &str, Option<&str>, &str, Option<&str>); 10] = [
+        (
+            1,
+            "ウイングガンダムゼロEW",
+            Some("MG 1/100 WING GUNDAM ZERO EW"),
+            "w1",
+            Some("MG"),
+        ),
+        (2, "ザクII", Some("MG 1/100 ZAKU II Ver.2.0"), "z2", Some("MG")),
+        (3, "ザクII HG", Some("HG 1/144 ZAKU II"), "z3", Some("HG")),
+        (4, "HG 1/144 ガンダム・エアリアル", Some("HG 1/144 GUNDAM AERIAL"), "a4", Some("HG")),
+        (
+            5,
+            "RX-78-2",
+            Some("RG 1/144 RX-78-2 GUNDAM"),
+            "rx5",
+            Some("RG"),
+        ),
+        (
+            6,
+            "ストライクフリーダム",
+            Some("HG 1/144 STRIKE FREEDOM GUNDAM"),
+            "sf6",
+            Some("HG"),
+        ),
+        (7, "νガンダム", Some("MG 1/100 ν GUNDAM Ver.Ka"), "nu7", Some("MG")),
+        (
+            8,
+            "バルバトス",
+            Some("HG 1/144 GUNDAM BARBATOS LUPUS"),
+            "b8",
+            Some("HG"),
+        ),
+        (
+            9,
+            "限定",
+            Some("RG 1/144 THE GUNDAM BASE LIMITED RX-78-2 GUNDAM"),
+            "gb9",
+            Some("RG"),
+        ),
+        (
+            10,
+            "エアリアル改修型",
+            Some("HG 1/144 GUNDAM AERIAL REBUILD"),
+            "a10",
+            Some("HG"),
+        ),
+    ];
+
+    for (id, name, name_en, code, grade) in specs {
+        let kit = Kit {
+            id,
+            name: name.to_string(),
+            name_en: name_en.map(|s| s.to_string()),
+            product_code: code.to_string(),
+            brand: grade.unwrap_or("HG").to_string(),
+            series: "series".to_string(),
+            grade: grade.map(|s| s.to_string()),
+            is_gunpla: true,
+            release_date: Some(format!("2020-{id:02}")),
+            image_url: format!("https://example.com/{id}.jpg"),
+            pdf_url: None,
+            page_count: None,
+            crawled_at: Utc::now(),
+            manual_ready_at: None,
+            has_manual: false,
+            step_count: 0,
+        };
+        upsert_kit(pool, &kit).await.unwrap();
+    }
+
+    sqlx::query(
+        "UPDATE kits SET manual_ready_at = now() WHERE id BETWEEN 1 AND 9",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE kits SET manual_ready_at = NULL WHERE id = 10")
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+fn acceptance_query(q: &str) -> KitQuery {
+    KitQuery {
+        q: Some(q.to_string()),
+        grade: None,
+        gunpla_only: true,
+        manual_only: true,
+        sort: None,
+        ids: None,
+        page: 1,
+        per_page: 100,
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn search_acceptance_table(pool: PgPool) -> sqlx::Result<()> {
+    seed_acceptance_kits(&pool).await;
+
+    let page = list_kits(&pool, &acceptance_query("wing zero"))
+        .await
+        .unwrap();
+    assert_eq!(page.items.first().map(|k| k.id), Some(1));
+
+    let page = list_kits(&pool, &acceptance_query("mg zaku"))
+        .await
+        .unwrap();
+    assert_eq!(page.total, 1);
+    assert_eq!(page.items[0].id, 2);
+
+    let page = list_kits(&pool, &acceptance_query("hg aerial"))
+        .await
+        .unwrap();
+    assert_eq!(page.items.first().map(|k| k.id), Some(4));
+
+    let page = list_kits(&pool, &acceptance_query("rx78"))
+        .await
+        .unwrap();
+    assert!(page.items.len() >= 2);
+    assert_eq!(page.items[0].id, 5);
+    assert_eq!(page.items[1].id, 9);
+
+    let page = list_kits(&pool, &acceptance_query("strikefreedom"))
+        .await
+        .unwrap();
+    assert_eq!(page.items.first().map(|k| k.id), Some(6));
+
+    let page = list_kits(&pool, &acceptance_query("nu gundam"))
+        .await
+        .unwrap();
+    assert_eq!(page.items.first().map(|k| k.id), Some(7));
+
+    let page = list_kits(&pool, &acceptance_query("barbatos lupis"))
+        .await
+        .unwrap();
+    assert_eq!(page.items.first().map(|k| k.id), Some(8));
+    assert!(page.fuzzy);
+
+    let page = list_kits(&pool, &acceptance_query("エアリアル"))
+        .await
+        .unwrap();
+    assert_eq!(page.items.first().map(|k| k.id), Some(4));
+    assert!(!page.fuzzy);
+
+    let page = list_kits(&pool, &acceptance_query("100%"))
+        .await
+        .unwrap();
+    let hundred = list_kits(&pool, &acceptance_query("100"))
+        .await
+        .unwrap();
+    let mut ids_pct: Vec<i64> = page.items.iter().map(|k| k.id).collect();
+    let mut ids_100: Vec<i64> = hundred.items.iter().map(|k| k.id).collect();
+    ids_pct.sort();
+    ids_100.sort();
+    assert_eq!(ids_pct, ids_100);
+    assert!(!page.fuzzy);
+    assert_eq!(ids_100, vec![1, 2, 7]);
+
+    let page = list_kits(&pool, &acceptance_query("--"))
+        .await
+        .unwrap();
+    assert_eq!(page.total, 9);
+    assert!(!page.fuzzy);
+    for w in page.items.windows(2) {
+        let a = &w[0];
+        let b = &w[1];
+        let ord_ok = match (&a.release_date, &b.release_date) {
+            (Some(ra), Some(rb)) => ra >= rb,
+            (Some(_), None) => true,
+            (None, None) => a.id >= b.id,
+            (None, Some(_)) => false,
+        };
+        assert!(ord_ok, "newest order: {} before {}", a.id, b.id);
+    }
+
+    let mut q = acceptance_query("aerial");
+    q.manual_only = false;
+    let page = list_kits(&pool, &q).await.unwrap();
+    assert!(page.items.len() >= 2);
+    assert_eq!(page.items[0].id, 4);
+    assert_eq!(page.items[1].id, 10);
+
+    Ok(())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn ids_filter_returns_only_requested(pool: PgPool) -> sqlx::Result<()> {
+    seed_acceptance_kits(&pool).await;
+
+    let page = list_kits(
+        &pool,
+        &KitQuery {
+            q: None,
+            grade: None,
+            gunpla_only: true,
+            manual_only: false,
+            sort: None,
+            ids: Some(vec![3, 8, 999]),
+            page: 1,
+            per_page: 100,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(page.total, 2);
+    let mut ids: Vec<i64> = page.items.iter().map(|k| k.id).collect();
+    ids.sort();
+    assert_eq!(ids, vec![3, 8]);
+
+    Ok(())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn step_count_is_reported(pool: PgPool) -> sqlx::Result<()> {
+    let kit = wing_zero_kit(77);
+    upsert_kit(&pool, &kit).await.unwrap();
+
+    let steps: Vec<Step> = (0..4)
+        .map(|seq| Step {
+            kit_id: 77,
+            seq,
+            part: 0,
+            step_no: (seq + 1) as i64,
+            page_no: 1,
+            x: 0.0,
+            y: 0.0,
+            w: 0.1,
+            h: 0.1,
+            confidence: 1.0,
+            model: "t".to_string(),
+        })
+        .collect();
+    replace_steps(&pool, 77, &steps).await.unwrap();
+
+    let got = get_kit(&pool, 77).await.unwrap().expect("kit");
+    assert_eq!(got.step_count, 4);
+
+    let page = list_kits(
+        &pool,
+        &KitQuery {
+            q: None,
+            grade: None,
+            gunpla_only: false,
+            manual_only: false,
+            sort: None,
+            ids: Some(vec![77]),
+            page: 1,
+            per_page: 10,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(page.items[0].step_count, 4);
+
+    Ok(())
 }
 
 #[sqlx::test(migrations = "./migrations")]

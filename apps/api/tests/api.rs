@@ -82,6 +82,7 @@ fn sample_kit(id: i64, name: &str, name_en: Option<&str>, is_gunpla: bool) -> Ki
         crawled_at: Utc::now(),
         manual_ready_at: None,
         has_manual: false,
+        step_count: 0,
     }
 }
 

@@ -208,17 +208,20 @@ async fn list_kits_handler(
         q: params.q.filter(|s| !s.is_empty()),
         grade: params.grade.filter(|s| !s.is_empty()),
         gunpla_only: true,
+        manual_only: false,
+        sort: None,
+        ids: None,
         page,
         per_page: PER_PAGE,
     };
 
-    let (items, total) = list_kits(&state.pool, &query)
+    let page_result = list_kits(&state.pool, &query)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     Ok(Json(KitsListResponse {
-        items,
-        total,
+        items: page_result.items,
+        total: page_result.total,
         page,
         per_page: PER_PAGE,
     }))
