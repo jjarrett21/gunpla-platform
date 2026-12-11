@@ -4,9 +4,11 @@ import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { searchKits, type Kit } from "../lib/api";
 import {
+  draftForProgrammaticQ,
   emptyStateRecovery,
+  enqueueUrlWrite,
+  reactToUrlQChange,
   removeFirstGradeTokenFromQuery,
-  shouldUrlQOverwriteDraft,
 } from "../lib/homeState";
 import { hasMoreItems, shouldApplyFetchResult } from "../lib/kitsUi";
 import {
@@ -29,7 +31,8 @@ function HomeContent() {
   const [inputQ, setInputQ] = useState(urlState.q);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const requestIdRef = useRef(0);
-  const lastWrittenUrlQRef = useRef<string | null>(null);
+  const pendingWritesRef = useRef<string[]>([]);
+  const supersededWritesRef = useRef<string[]>([]);
   const fetchAbortRef = useRef<AbortController | null>(null);
 
   const [items, setItems] = useState<Kit[]>([]);
@@ -43,32 +46,56 @@ function HomeContent() {
   const urlStateRef = useRef(urlState);
   urlStateRef.current = urlState;
 
-  useEffect(() => {
-    setInputQ((draft) =>
-      shouldUrlQOverwriteDraft(
-        urlState.q,
-        draft,
-        lastWrittenUrlQRef.current,
-      )
-        ? urlState.q
-        : draft,
-    );
-  }, [urlState.q]);
+  const cancelDebounce = useCallback(() => {
+    if (debounceRef.current !== null) {
+      clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
+  }, []);
 
-  const pushState = useCallback(
+  const writeUrl = useCallback(
     (next: SearchState) => {
-      lastWrittenUrlQRef.current = next.q;
+      pendingWritesRef.current = enqueueUrlWrite(
+        pendingWritesRef.current,
+        next.q,
+      );
       const qs = writeSearchState(next);
       router.replace(qs === "" ? "/" : `/?${qs}`, { scroll: false });
     },
     [router],
   );
 
+  useEffect(() => {
+    setInputQ((draft) => {
+      const effect = reactToUrlQChange(
+        urlState.q,
+        draft,
+        pendingWritesRef.current,
+        supersededWritesRef.current,
+      );
+      pendingWritesRef.current = effect.state.pendingWrites;
+      supersededWritesRef.current = effect.state.supersededWrites;
+      if (effect.cancelDebounce) {
+        cancelDebounce();
+      }
+      return effect.state.draftQ;
+    });
+  }, [urlState.q, cancelDebounce]);
+
+  const commitState = useCallback(
+    (next: SearchState) => {
+      cancelDebounce();
+      setInputQ(draftForProgrammaticQ(next.q));
+      writeUrl(next);
+    },
+    [cancelDebounce, writeUrl],
+  );
+
   const patchState = useCallback(
     (patch: Partial<SearchState>) => {
-      pushState({ ...urlState, ...patch });
+      commitState({ ...urlStateRef.current, ...patch });
     },
-    [pushState, urlState],
+    [commitState],
   );
 
   useEffect(() => {
@@ -79,23 +106,24 @@ function HomeContent() {
       clearTimeout(debounceRef.current);
     }
     debounceRef.current = setTimeout(() => {
-      pushState({ ...urlStateRef.current, q: inputQ });
+      writeUrl({ ...urlStateRef.current, q: inputQ });
     }, 200);
     return () => {
       if (debounceRef.current !== null) {
         clearTimeout(debounceRef.current);
       }
     };
-  }, [inputQ, urlState.q, pushState]);
+  }, [inputQ, urlState.q, writeUrl]);
 
   const flushSearch = () => {
-    if (debounceRef.current !== null) {
-      clearTimeout(debounceRef.current);
-      debounceRef.current = null;
-    }
+    cancelDebounce();
     if (inputQ !== urlState.q) {
-      pushState({ ...urlState, q: inputQ });
+      writeUrl({ ...urlState, q: inputQ });
     }
+  };
+
+  const clearSearch = () => {
+    commitState({ ...urlStateRef.current, q: "" });
   };
 
   const runFetch = useCallback(
@@ -188,6 +216,7 @@ function HomeContent() {
             value={inputQ}
             onChange={setInputQ}
             onEnter={flushSearch}
+            onClear={clearSearch}
           />
         </div>
         <div className="mb-6">

@@ -1,5 +1,23 @@
 import Link from "next/link";
+import type { ReactNode } from "react";
 import { displayTitle, type Kit } from "../../lib/api";
+
+function KitCardTextBlock({
+  title,
+  status,
+}: {
+  title: ReactNode;
+  status: ReactNode;
+}) {
+  return (
+    <div className="flex flex-1 flex-col gap-1 p-3">
+      <h3 className="line-clamp-2 min-h-[2lh] text-sm font-semibold leading-5 text-gray-900">
+        {title}
+      </h3>
+      <p className="text-xs leading-4 text-gray-500">{status}</p>
+    </div>
+  );
+}
 
 export function KitCard({ kit }: { kit: Kit }) {
   const title = displayTitle(kit);
@@ -24,14 +42,7 @@ export function KitCard({ kit }: { kit: Kit }) {
           </span>
         ) : null}
       </div>
-      <div className="flex flex-1 flex-col gap-1 p-3">
-        <h3 className="line-clamp-2 min-h-[2lh] text-sm font-semibold leading-5 text-gray-900">
-          {title}
-        </h3>
-        <p className="text-xs text-gray-500">
-          {kit.has_manual ? "Manual" : "Coming soon"}
-        </p>
-      </div>
+      <KitCardTextBlock title={title} status={kit.has_manual ? "Manual" : "Coming soon"} />
     </Link>
   );
 }
@@ -39,17 +50,31 @@ export function KitCard({ kit }: { kit: Kit }) {
 export function KitCardSkeleton() {
   return (
     <div
+      data-testid="kit-card-skeleton"
       className="flex flex-col overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm"
       aria-hidden="true"
     >
-      <div className="aspect-[4/3] animate-pulse bg-gray-200" />
-      <div className="flex flex-col gap-1 p-3">
-        <div className="min-h-[2lh] space-y-1">
-          <div className="h-[1lh] w-full animate-pulse rounded bg-gray-200" />
-          <div className="h-[1lh] w-2/3 animate-pulse rounded bg-gray-200" />
-        </div>
-        <div className="h-[1lh] w-1/3 animate-pulse rounded bg-gray-200" />
+      <div className="relative aspect-[4/3] bg-gray-100">
+        <div className="h-full w-full animate-pulse bg-gray-200" />
       </div>
+      <KitCardTextBlock
+        title={
+          <span className="relative block">
+            <span className="invisible">
+              Placeholder title line
+              <br />
+              Second line
+            </span>
+            <span className="absolute inset-0 animate-pulse rounded bg-gray-200" />
+          </span>
+        }
+        status={
+          <span className="relative inline-block leading-none">
+            <span className="invisible">Manual</span>
+            <span className="absolute inset-0 animate-pulse rounded bg-gray-200" />
+          </span>
+        }
+      />
     </div>
   );
 }

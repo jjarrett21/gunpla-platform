@@ -1,19 +1,75 @@
-/** True when URL search param `q` should replace the search box draft. */
-export function shouldUrlQOverwriteDraft(
+export type UrlDraftSyncState = {
+  draftQ: string;
+  pendingWrites: string[];
+  supersededWrites: string[];
+};
+
+export type UrlDraftSyncEffect = {
+  state: UrlDraftSyncState;
+  cancelDebounce: boolean;
+};
+
+/** Record a query value we are writing to the URL (FIFO acknowledgements). */
+export function enqueueUrlWrite(pendingWrites: string[], writtenQ: string): string[] {
+  return [...pendingWrites, writtenQ];
+}
+
+/**
+ * Apply when URL search param `q` changes.
+ * Pending match → our write acknowledged; stale earlier writes become superseded.
+ * Superseded match → ignore a late commit we already skipped past.
+ * Otherwise → external navigation: sync draft to URL and clear queues.
+ */
+export function reactToUrlQChange(
   urlQ: string,
   draftQ: string,
-  lastWrittenUrlQ: string | null,
-): boolean {
+  pendingWrites: string[],
+  supersededWrites: string[],
+): UrlDraftSyncEffect {
+  const pendingIndex = pendingWrites.indexOf(urlQ);
+  if (pendingIndex !== -1) {
+    const droppedBefore = pendingWrites.slice(0, pendingIndex);
+    return {
+      state: {
+        draftQ,
+        pendingWrites: pendingWrites.slice(pendingIndex + 1),
+        supersededWrites: [...supersededWrites, ...droppedBefore],
+      },
+      cancelDebounce: false,
+    };
+  }
+
+  if (supersededWrites.includes(urlQ)) {
+    return {
+      state: {
+        draftQ,
+        pendingWrites,
+        supersededWrites: supersededWrites.filter((q) => q !== urlQ),
+      },
+      cancelDebounce: false,
+    };
+  }
+
   if (urlQ === draftQ) {
-    return false;
+    return {
+      state: { draftQ, pendingWrites, supersededWrites },
+      cancelDebounce: false,
+    };
   }
-  if (lastWrittenUrlQ !== null && urlQ === lastWrittenUrlQ) {
-    return false;
-  }
-  if (lastWrittenUrlQ !== null && urlQ !== lastWrittenUrlQ) {
-    return true;
-  }
-  return false;
+
+  return {
+    state: {
+      draftQ: urlQ,
+      pendingWrites: [],
+      supersededWrites: [],
+    },
+    cancelDebounce: true,
+  };
+}
+
+/** Draft to set when committing a programmatic search change (before URL write). */
+export function draftForProgrammaticQ(nextQ: string): string {
+  return nextQ;
 }
 
 const GRADE_CANONICAL: Record<string, string> = {
