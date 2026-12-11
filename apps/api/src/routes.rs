@@ -8,7 +8,7 @@ use axum::{
 };
 use percent_encoding::percent_decode_str;
 use chrono::{DateTime, Utc};
-use gunpla_db::{build_data, get_kit, list_kits, list_steps, Kit, KitQuery, Step};
+use gunpla_db::{build_data, get_kit, list_kits, list_steps, Kit, KitQuery, KitSort, Step};
 use gunpla_store::{valid_key, Store};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -34,6 +34,9 @@ pub struct KitsListQuery {
     q: Option<String>,
     grade: Option<String>,
     page: Option<i64>,
+    manual: Option<String>,
+    sort: Option<String>,
+    ids: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -42,6 +45,45 @@ pub struct KitsListResponse {
     total: i64,
     page: i64,
     per_page: i64,
+    fuzzy: bool,
+}
+
+const IDS_PER_PAGE: i64 = 50;
+const MAX_IDS: usize = 50;
+
+fn parse_manual_only(manual: Option<&str>) -> bool {
+    matches!(manual.map(str::trim), Some("1") | Some("true"))
+}
+
+fn parse_kit_sort(sort: Option<&str>) -> Result<Option<KitSort>, StatusCode> {
+    match sort.map(str::trim).filter(|s| !s.is_empty()) {
+        None => Ok(None),
+        Some("relevance") => Ok(Some(KitSort::Relevance)),
+        Some("newest") => Ok(Some(KitSort::Newest)),
+        Some(_) => Err(StatusCode::BAD_REQUEST),
+    }
+}
+
+fn parse_ids(ids: Option<&str>) -> Result<Option<Vec<i64>>, StatusCode> {
+    let Some(raw) = ids else {
+        return Ok(None);
+    };
+    if raw.is_empty() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let mut parsed = Vec::new();
+    for part in raw.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        let id: i64 = part.parse().map_err(|_| StatusCode::BAD_REQUEST)?;
+        parsed.push(id);
+    }
+    if parsed.len() > MAX_IDS {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    Ok(Some(parsed))
 }
 
 #[derive(Debug, Serialize)]
@@ -202,17 +244,32 @@ async fn list_kits_handler(
     if let Some(ref grade) = params.grade {
         validate_optional_query_param(grade)?;
     }
+    if let Some(ref sort) = params.sort {
+        validate_optional_query_param(sort)?;
+    }
+    if let Some(ref ids) = params.ids {
+        validate_optional_query_param(ids)?;
+    }
 
-    let page = params.page.unwrap_or(1).max(1);
+    let sort = parse_kit_sort(params.sort.as_deref())?;
+    let ids = parse_ids(params.ids.as_deref())?;
+    let manual_only = parse_manual_only(params.manual.as_deref());
+
+    let (page, per_page) = if ids.is_some() {
+        (1, IDS_PER_PAGE)
+    } else {
+        (params.page.unwrap_or(1).max(1), PER_PAGE)
+    };
+
     let query = KitQuery {
         q: params.q.filter(|s| !s.is_empty()),
         grade: params.grade.filter(|s| !s.is_empty()),
         gunpla_only: true,
-        manual_only: false,
-        sort: None,
-        ids: None,
+        manual_only,
+        sort,
+        ids,
         page,
-        per_page: PER_PAGE,
+        per_page,
     };
 
     let page_result = list_kits(&state.pool, &query)
@@ -223,7 +280,8 @@ async fn list_kits_handler(
         items: page_result.items,
         total: page_result.total,
         page,
-        per_page: PER_PAGE,
+        per_page,
+        fuzzy: page_result.fuzzy,
     }))
 }
 
