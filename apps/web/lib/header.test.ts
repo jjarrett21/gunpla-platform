@@ -66,9 +66,9 @@ describe("nextHeaderVisible", () => {
       expected: false,
     },
     {
-      name: "below top threshold y=64 uses scroll rules",
-      prevY: 64,
-      y: 80,
+      name: "at y=64 the top rule no longer applies",
+      prevY: 48,
+      y: 64,
       visible: true,
       expected: false,
     },
