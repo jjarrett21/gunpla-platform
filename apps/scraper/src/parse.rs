@@ -222,6 +222,13 @@ pub fn parse_grade(brand: &str, name: &str) -> Option<String> {
     None
 }
 
+pub fn parse_grade_full(brand: &str, name: &str, name_en: Option<&str>) -> Option<String> {
+    if let Some(g) = parse_grade(brand, name) {
+        return Some(g);
+    }
+    name_en.and_then(crate::grades::grade_from_name_en)
+}
+
 fn name_starts_with_grade(name: &str, grade: &str) -> bool {
     if !name.starts_with(grade) {
         return false;
@@ -233,4 +240,94 @@ fn name_starts_with_grade(name: &str, grade: &str) -> bool {
 pub fn is_gunpla(series: &str) -> bool {
     let lower = series.to_ascii_lowercase();
     series.contains("ガンダム") || lower.contains("gundam")
+}
+
+#[cfg(test)]
+mod grade_full_tests {
+    use super::parse_grade_full;
+
+    #[test]
+    fn grade_from_en_hg_variants() {
+        for prefix in ["HG", "HGUC", "HGBF", "HGCE", "HGAC", "HGBD", "HGIBO"] {
+            let name = format!("{prefix} 1/144 Example");
+            assert_eq!(
+                parse_grade_full("その他", "no grade", Some(&name)).as_deref(),
+                Some("HG"),
+                "{prefix}"
+            );
+        }
+    }
+
+    #[test]
+    fn grade_from_en_fixed_grades() {
+        assert_eq!(
+            parse_grade_full("その他", "x", Some("RG 1/144 Nu")).as_deref(),
+            Some("RG")
+        );
+        assert_eq!(
+            parse_grade_full("その他", "x", Some("MG 1/100 Wing")).as_deref(),
+            Some("MG")
+        );
+        assert_eq!(
+            parse_grade_full("その他", "x", Some("PG 1/60 Unicorn")).as_deref(),
+            Some("PG")
+        );
+        assert_eq!(
+            parse_grade_full("その他", "x", Some("RE/100 MK-III")).as_deref(),
+            Some("RE/100")
+        );
+        assert_eq!(
+            parse_grade_full("その他", "x", Some("MGSD Freedom")).as_deref(),
+            Some("MGSD")
+        );
+        assert_eq!(
+            parse_grade_full("その他", "x", Some("MGEX Unicorn")).as_deref(),
+            Some("MGEX")
+        );
+        assert_eq!(
+            parse_grade_full("その他", "x", Some("SD Gundam")).as_deref(),
+            Some("SD")
+        );
+        assert_eq!(
+            parse_grade_full("その他", "x", Some("BB SENSHI Knight")).as_deref(),
+            Some("SD")
+        );
+        assert_eq!(
+            parse_grade_full("その他", "x", Some("ENTRY GRADE Strike")).as_deref(),
+            Some("EG")
+        );
+        assert_eq!(
+            parse_grade_full("その他", "x", Some("FULL MECHANICS Barbatos")).as_deref(),
+            Some("FM")
+        );
+    }
+
+    #[test]
+    fn grade_from_en_none_and_hguc_example() {
+        assert_eq!(
+            parse_grade_full(
+                "その他",
+                "armor",
+                Some("30MM 1/144 OPTION ARMOR")
+            ),
+            None
+        );
+        assert_eq!(
+            parse_grade_full(
+                "その他",
+                "gelgoog",
+                Some("HGUC 1/144 GELGOOG")
+            )
+            .as_deref(),
+            Some("HG")
+        );
+    }
+
+    #[test]
+    fn parse_grade_full_prefers_brand_name_over_name_en() {
+        assert_eq!(
+            parse_grade_full("MG", "MG kit", Some("HG 1/144 Other")).as_deref(),
+            Some("MG")
+        );
+    }
 }

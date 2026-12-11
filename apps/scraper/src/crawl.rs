@@ -1,4 +1,4 @@
-use crate::parse::{is_gunpla, parse_detail, parse_grade, parse_index};
+use crate::parse::{is_gunpla, parse_detail, parse_grade_full, parse_index};
 use anyhow::Context;
 use chrono::Utc;
 use gunpla_db::{kit_exists, upsert_kit, Kit};
@@ -73,7 +73,7 @@ pub async fn run<S: PageSource>(src: &S, pool: &PgPool, opts: CrawlOpts) -> anyh
                     continue;
                 }
             };
-            let grade = parse_grade(&detail.brand, &detail.name);
+            let grade = parse_grade_full(&detail.brand, &detail.name, item.name_en.as_deref());
             let gunpla = is_gunpla(&detail.series);
 
             let kit = Kit {

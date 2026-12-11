@@ -1,5 +1,6 @@
 use clap::{Parser, Subcommand};
 use gunpla_scraper::crawl::{self, CrawlOpts};
+use gunpla_scraper::grades;
 use gunpla_scraper::http;
 use gunpla_scraper::names::{self, NamesOpts};
 use gunpla_scraper::pages::{self, PagesOpts};
@@ -54,6 +55,7 @@ enum Commands {
         #[arg(long)]
         limit: Option<i64>,
     },
+    BackfillGrades,
 }
 
 #[tokio::main]
@@ -134,6 +136,9 @@ async fn main() -> anyhow::Result<()> {
                 },
             )
             .await?;
+        }
+        Commands::BackfillGrades => {
+            grades::backfill_null_grades(&pool).await?;
         }
     }
 
