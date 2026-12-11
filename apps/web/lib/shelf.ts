@@ -1,4 +1,5 @@
 import type { Kit } from "./api";
+import { continueStepNumber, kitBuildAvailable } from "./kitPage";
 
 export function shelfEntries(
   progress: { kitId: number; seq: number; at: number }[],
@@ -11,10 +12,10 @@ export function shelfEntries(
     if (kit === undefined) {
       continue;
     }
-    if (!kit.has_manual || kit.step_count <= 0) {
+    if (!kitBuildAvailable(kit)) {
       continue;
     }
-    const step = Math.min(p.seq + 1, kit.step_count);
+    const step = continueStepNumber(p.seq, kit.step_count);
     result.push({ kit, step });
   }
   return result;
