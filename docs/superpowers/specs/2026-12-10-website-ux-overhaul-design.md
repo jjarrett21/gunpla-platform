@@ -99,7 +99,7 @@ UI findings:
 - `grade` is NULL on 1,036 kits, including HG kits ("HG 1/144 …", "HGUC …") and Entry Grade kits.
 - `release_date` is `YYYY-MM` or `YYYY-MM-DD` (or NULL), so text sort works.
 
-**Grade backfill** (builder's call, made for the owner). Migration 0003 fills NULL `grade` from the leading word of `name_en`:
+**Grade backfill** (builder's call, made for the owner). A one-off `gunpla-scraper backfill-grades` command (reusing the crawler's `parse_grade`, so the mapping lives in one place) fills NULL `grade` from the leading word of `name_en`:
 - HG / HGUC / HGBF / HGCE / … → HG
 - RG → RG; MG → MG; PG → PG; RE/100 → RE/100
 - MGSD → MGSD; MGEX → MGEX
@@ -188,7 +188,7 @@ The owner session runs both deploys and the live-site run (no delegate touches p
 
 ## Rollout
 
-1. Migration `0003_search.sql` (extensions, function, columns, trigger, backfill, indexes). It runs automatically when the API starts.
+1. Migration `0003_search.sql` (extensions, function, columns, trigger, backfill, indexes). It runs automatically when the API starts. Then the owner runs `backfill-grades` against prod.
 2. Deploy the API first; the response stays backward-compatible.
 3. Deploy the web app.
 4. Run the e2e suite against the live site and send the screenshots.
