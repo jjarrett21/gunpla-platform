@@ -1,0 +1,53 @@
+import Link from "next/link";
+import { displayTitle, type Kit } from "../../lib/api";
+
+export function KitCard({ kit }: { kit: Kit }) {
+  const title = displayTitle(kit);
+  return (
+    <Link
+      href={`/kits/${kit.id}`}
+      data-testid="kit-card"
+      className="flex flex-col overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-600 focus-visible:ring-offset-2"
+    >
+      <div className="relative aspect-[4/3] bg-gray-100">
+        {kit.image_url ? (
+          <img
+            src={kit.image_url}
+            alt=""
+            loading="lazy"
+            className="h-full w-full object-contain"
+          />
+        ) : null}
+        {kit.grade ? (
+          <span className="absolute left-2 top-2 rounded-md bg-black/70 px-2 py-0.5 text-xs font-semibold text-white">
+            {kit.grade}
+          </span>
+        ) : null}
+      </div>
+      <div className="flex flex-1 flex-col gap-1 p-3">
+        <h3 className="line-clamp-2 text-sm font-semibold text-gray-900">
+          {title}
+        </h3>
+        <p className="text-xs text-gray-500">
+          {kit.has_manual ? "Manual" : "Coming soon"}
+        </p>
+      </div>
+    </Link>
+  );
+}
+
+export function KitCardSkeleton() {
+  return (
+    <div
+      className="flex flex-col overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm"
+      aria-hidden="true"
+    >
+      <div className="aspect-[4/3] animate-pulse bg-gray-200" />
+      <div className="flex flex-col gap-2 p-3">
+        <div className="h-4 w-full animate-pulse rounded bg-gray-200" />
+        <div className="h-4 w-2/3 animate-pulse rounded bg-gray-200" />
+        <div className="h-3 w-1/3 animate-pulse rounded bg-gray-200" />
+      </div>
+    </div>
+  );
+}
