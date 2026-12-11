@@ -1,5 +1,5 @@
 use gunpla_scraper::crawl::{run, CrawlOpts, PageSource};
-use gunpla_db::kit_exists;
+use gunpla_db::{get_kit, kit_exists, upsert_kit, Kit};
 use sqlx::PgPool;
 use std::fs;
 use std::path::PathBuf;
@@ -203,6 +203,96 @@ async fn limit_counts_new_upserts_only(pool: PgPool) -> sqlx::Result<()> {
         .await?;
     assert_eq!(count.0, 8);
     assert_eq!(src.detail_fetches.load(Ordering::SeqCst), 3);
+    Ok(())
+}
+
+const REFRESH_KIT_ID: i64 = 99_001;
+
+const INDEX_NO_NAME_EN: &str = r#"
+<html><body>
+<div class="bl_result_item"><a href="/menus/detail/99001">
+<div class="bl_result_img"><img src="https://example.com/99001.jpg"></div>
+<div class="bl_result_detail">
+<div class="bl_result_name">限定キット</div>
+</div>
+</a></div>
+</body></html>
+"#;
+
+const DETAIL_NO_GRADE_IN_TITLE: &str = r#"
+<html><body>
+<h2 class="el_title"><span>限定キット</span></h2>
+<div class="bl_detail_img"><img src="https://example.com/detail.jpg"></div>
+<dl class="bl_detail_box_item"><dt>品番</dt><dd>REF-99001</dd></dl>
+<dl class="bl_detail_box_item"><dt>ブランド</dt><dd>その他</dd></dl>
+<dl class="bl_detail_box_item"><dt>作品</dt><dd>機動戦士ガンダム</dd></dl>
+</body></html>
+"#;
+
+struct FixedHtmlSource {
+    index_html: String,
+    detail_html: String,
+}
+
+impl PageSource for FixedHtmlSource {
+    async fn index(&self, _page: u32) -> anyhow::Result<String> {
+        Ok(self.index_html.clone())
+    }
+
+    async fn detail(&self, _id: i64) -> anyhow::Result<String> {
+        Ok(self.detail_html.clone())
+    }
+}
+
+#[sqlx::test(migrations = "../../crates/gunpla-db/migrations")]
+async fn refresh_keeps_grade_from_stored_name_en_when_index_omits_english(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    let kit = Kit {
+        id: REFRESH_KIT_ID,
+        name: "限定キット".to_string(),
+        name_en: Some("HGUC 1/144 GELGOOG".to_string()),
+        product_code: "ref-99001".to_string(),
+        brand: "その他".to_string(),
+        series: "機動戦士ガンダム".to_string(),
+        grade: Some("HG".to_string()),
+        is_gunpla: true,
+        release_date: None,
+        image_url: "https://example.com/99001.jpg".to_string(),
+        pdf_url: None,
+        page_count: None,
+        crawled_at: chrono::Utc::now(),
+        manual_ready_at: None,
+        has_manual: false,
+        step_count: 0,
+    };
+    upsert_kit(&pool, &kit).await.unwrap();
+
+    let src = FixedHtmlSource {
+        index_html: INDEX_NO_NAME_EN.to_string(),
+        detail_html: DETAIL_NO_GRADE_IN_TITLE.to_string(),
+    };
+    run(
+        &src,
+        &pool,
+        CrawlOpts {
+            limit: Some(1),
+            refresh: true,
+            start_page: 1,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        get_kit(&pool, REFRESH_KIT_ID)
+            .await
+            .unwrap()
+            .unwrap()
+            .grade
+            .as_deref(),
+        Some("HG")
+    );
     Ok(())
 }
 

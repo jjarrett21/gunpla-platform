@@ -59,3 +59,31 @@ async fn backfill_sets_only_null_grades(pool: PgPool) -> sqlx::Result<()> {
     );
     Ok(())
 }
+
+#[sqlx::test(migrations = "../../crates/gunpla-db/migrations")]
+async fn backfill_update_skips_when_grade_already_set(pool: PgPool) -> sqlx::Result<()> {
+    let mut k = sample_kit(9010, None, Some("HGUC 1/144 GELGOOG"));
+    k.brand = "その他".to_string();
+    upsert_kit(&pool, &k).await.unwrap();
+
+    sqlx::query("UPDATE kits SET grade = 'MG' WHERE id = 9010")
+        .execute(&pool)
+        .await?;
+
+    let result = sqlx::query("UPDATE kits SET grade = $2 WHERE id = $1 AND grade IS NULL")
+        .bind(9010i64)
+        .bind("HG")
+        .execute(&pool)
+        .await?;
+    assert_eq!(result.rows_affected(), 0);
+    assert_eq!(
+        get_kit(&pool, 9010)
+            .await
+            .unwrap()
+            .unwrap()
+            .grade
+            .as_deref(),
+        Some("MG")
+    );
+    Ok(())
+}

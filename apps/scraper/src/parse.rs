@@ -330,4 +330,30 @@ mod grade_full_tests {
             Some("MG")
         );
     }
+
+    #[test]
+    fn grade_from_en_extra_aliases() {
+        assert_eq!(
+            parse_grade_full("その他", "x", Some("SDBF STAR WINNING GUNDAM")).as_deref(),
+            Some("SD")
+        );
+        assert_eq!(
+            parse_grade_full(
+                "その他",
+                "x",
+                Some("BB THE GUNDAM BASE LIMITED GUNDAM")
+            )
+            .as_deref(),
+            Some("SD")
+        );
+        assert_eq!(
+            parse_grade_full(
+                "その他",
+                "x",
+                Some("HI-RESOLUTION MODEL WING GUNDAM ZERO EW")
+            )
+            .as_deref(),
+            Some("HiRM")
+        );
+    }
 }

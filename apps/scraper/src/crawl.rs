@@ -1,7 +1,7 @@
 use crate::parse::{is_gunpla, parse_detail, parse_grade_full, parse_index};
 use anyhow::Context;
 use chrono::Utc;
-use gunpla_db::{kit_exists, upsert_kit, Kit};
+use gunpla_db::{get_kit, kit_exists, upsert_kit, Kit};
 use sqlx::PgPool;
 use std::collections::HashSet;
 
@@ -73,7 +73,18 @@ pub async fn run<S: PageSource>(src: &S, pool: &PgPool, opts: CrawlOpts) -> anyh
                     continue;
                 }
             };
-            let grade = parse_grade_full(&detail.brand, &detail.name, item.name_en.as_deref());
+            let stored_name_en = if item.name_en.is_none() && opts.refresh {
+                get_kit(pool, item.id)
+                    .await?
+                    .and_then(|k| k.name_en)
+            } else {
+                None
+            };
+            let name_en_for_grade = item
+                .name_en
+                .as_deref()
+                .or(stored_name_en.as_deref());
+            let grade = parse_grade_full(&detail.brand, &detail.name, name_en_for_grade);
             let gunpla = is_gunpla(&detail.series);
 
             let kit = Kit {

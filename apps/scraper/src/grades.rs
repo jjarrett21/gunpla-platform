@@ -19,6 +19,15 @@ pub fn grade_from_name_en(name_en: &str) -> Option<String> {
     if upper.starts_with("BB SENSHI") {
         return Some("SD".to_string());
     }
+    if upper.starts_with("BB ") {
+        return Some("SD".to_string());
+    }
+    if upper.starts_with("HI-RESOLUTION MODEL") {
+        return Some("HiRM".to_string());
+    }
+    if upper.starts_with("SDBF") {
+        return Some("SD".to_string());
+    }
 
     let first = name.split_whitespace().next()?;
     let word = first.to_ascii_uppercase();
@@ -63,12 +72,12 @@ pub async fn backfill_null_grades(pool: &PgPool) -> anyhow::Result<()> {
         let Some(grade) = parse_grade_full(&brand, &name, name_en.as_deref()) else {
             continue;
         };
-        sqlx::query("UPDATE kits SET grade = $2 WHERE id = $1")
+        let result = sqlx::query("UPDATE kits SET grade = $2 WHERE id = $1 AND grade IS NULL")
             .bind(id)
             .bind(&grade)
             .execute(pool)
             .await?;
-        n += 1;
+        n += result.rows_affected() as usize;
     }
     println!("backfilled {n} of {m}");
     Ok(())
