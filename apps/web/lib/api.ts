@@ -1,3 +1,5 @@
+import type { SearchState } from "./search";
+
 export const apiBase = () =>
   process.env.API_URL ||
   process.env.NEXT_PUBLIC_API_URL ||
@@ -22,6 +24,15 @@ export interface Kit {
   page_count: number | null;
   crawled_at: string;
   has_manual: boolean;
+  step_count: number;
+}
+
+export interface KitList {
+  items: Kit[];
+  total: number;
+  page: number;
+  per_page: number;
+  fuzzy: boolean;
 }
 
 export interface BuildBox {
@@ -77,4 +88,45 @@ export async function fetchBuild(id: number): Promise<Build | null> {
     throw new Error(`Failed to fetch build for kit ${id}`);
   }
   return (await response.json()) as Build;
+}
+
+export async function searchKits(
+  s: SearchState,
+  page: number,
+  signal?: AbortSignal,
+): Promise<KitList> {
+  const params = new URLSearchParams();
+  if (s.q !== "") {
+    params.set("q", s.q);
+  }
+  if (s.grade !== null) {
+    params.set("grade", s.grade);
+  }
+  if (s.manual) {
+    params.set("manual", "1");
+  }
+  params.set("page", String(page));
+  const response = await fetch(`${apiBase()}/api/v1/kits?${params}`, {
+    signal,
+  });
+  if (!response.ok) {
+    throw new Error("Failed to search kits");
+  }
+  return (await response.json()) as KitList;
+}
+
+export async function fetchKitsByIds(ids: number[]): Promise<Kit[]> {
+  if (ids.length === 0) {
+    return [];
+  }
+  const slice = ids.slice(0, 50);
+  const params = new URLSearchParams({
+    ids: slice.map(String).join(","),
+  });
+  const response = await fetch(`${apiBase()}/api/v1/kits?${params}`);
+  if (!response.ok) {
+    throw new Error("Failed to fetch kits by ids");
+  }
+  const data = (await response.json()) as KitList;
+  return data.items;
 }
