@@ -1,10 +1,10 @@
 "use client";
 
-import type { SearchState } from "../../lib/search";
+import type { EmptyStateRecovery } from "../../lib/homeState";
 
 type EmptyStateProps = {
   q: string;
-  state: SearchState;
+  recovery: EmptyStateRecovery;
   onClearFilters: () => void;
   onIncludeWithoutManual: () => void;
   onSearchAllGrades: () => void;
@@ -12,7 +12,7 @@ type EmptyStateProps = {
 
 export function EmptyState({
   q,
-  state,
+  recovery,
   onClearFilters,
   onIncludeWithoutManual,
   onSearchAllGrades,
@@ -20,18 +20,21 @@ export function EmptyState({
   const btnClass =
     "min-h-11 rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-800 hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-600 focus-visible:ring-offset-2";
 
+  const message =
+    q.trim() === ""
+      ? "No kits with a manual yet"
+      : `No kits match "${q}"`;
+
   return (
     <div className="rounded-xl border border-gray-200 bg-white px-4 py-10 text-center">
-      <p className="text-base text-gray-700">
-        No kits match &quot;{q}&quot;
-      </p>
+      <p className="text-base text-gray-700">{message}</p>
       <div className="mt-6 flex flex-col flex-wrap items-center justify-center gap-3 sm:flex-row">
-        {state.grade !== null && (
+        {recovery.showClearFilters && (
           <button type="button" onClick={onClearFilters} className={btnClass}>
             Clear filters
           </button>
         )}
-        {state.manual && (
+        {recovery.showIncludeWithoutManual && (
           <button
             type="button"
             onClick={onIncludeWithoutManual}
@@ -40,13 +43,15 @@ export function EmptyState({
             Include kits without a manual
           </button>
         )}
-        <button
-          type="button"
-          onClick={onSearchAllGrades}
-          className={btnClass}
-        >
-          Search all grades
-        </button>
+        {recovery.showSearchAllGrades && (
+          <button
+            type="button"
+            onClick={onSearchAllGrades}
+            className={btnClass}
+          >
+            Search all grades
+          </button>
+        )}
       </div>
     </div>
   );

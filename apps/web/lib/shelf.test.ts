@@ -50,4 +50,20 @@ describe("shelfEntries", () => {
     const kits = [kit(5)];
     expect(shelfEntries(progress, kits)[0]!.step).toBe(8);
   });
+
+  it("drops kits without a manual or zero steps", () => {
+    const progress = [
+      { kitId: 1, seq: 0, at: 1 },
+      { kitId: 2, seq: 2, at: 2 },
+    ];
+    const noManual = { ...kit(1), has_manual: false };
+    const noSteps = { ...kit(2), step_count: 0 };
+    expect(shelfEntries(progress, [noManual, noSteps])).toEqual([]);
+  });
+
+  it("clamps step to step_count", () => {
+    const progress = [{ kitId: 1, seq: 99, at: 1 }];
+    const kits = [{ ...kit(1), step_count: 5 }];
+    expect(shelfEntries(progress, kits)[0]!.step).toBe(5);
+  });
 });

@@ -25,7 +25,7 @@ export function KitCard({ kit }: { kit: Kit }) {
         ) : null}
       </div>
       <div className="flex flex-1 flex-col gap-1 p-3">
-        <h3 className="line-clamp-2 text-sm font-semibold text-gray-900">
+        <h3 className="line-clamp-2 min-h-[2lh] text-sm font-semibold leading-5 text-gray-900">
           {title}
         </h3>
         <p className="text-xs text-gray-500">
@@ -43,10 +43,12 @@ export function KitCardSkeleton() {
       aria-hidden="true"
     >
       <div className="aspect-[4/3] animate-pulse bg-gray-200" />
-      <div className="flex flex-col gap-2 p-3">
-        <div className="h-4 w-full animate-pulse rounded bg-gray-200" />
-        <div className="h-4 w-2/3 animate-pulse rounded bg-gray-200" />
-        <div className="h-3 w-1/3 animate-pulse rounded bg-gray-200" />
+      <div className="flex flex-col gap-1 p-3">
+        <div className="min-h-[2lh] space-y-1">
+          <div className="h-[1lh] w-full animate-pulse rounded bg-gray-200" />
+          <div className="h-[1lh] w-2/3 animate-pulse rounded bg-gray-200" />
+        </div>
+        <div className="h-[1lh] w-1/3 animate-pulse rounded bg-gray-200" />
       </div>
     </div>
   );

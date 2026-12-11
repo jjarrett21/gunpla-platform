@@ -11,7 +11,11 @@ export function shelfEntries(
     if (kit === undefined) {
       continue;
     }
-    result.push({ kit, step: p.seq + 1 });
+    if (!kit.has_manual || kit.step_count <= 0) {
+      continue;
+    }
+    const step = Math.min(p.seq + 1, kit.step_count);
+    result.push({ kit, step });
   }
   return result;
 }

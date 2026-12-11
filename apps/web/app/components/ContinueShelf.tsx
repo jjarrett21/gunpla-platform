@@ -49,7 +49,6 @@ export function ContinueShelf() {
       </h2>
       <div className="-mx-4 flex gap-3 overflow-x-auto px-4 pb-1 sm:mx-0 sm:px-0">
         {entries.map(({ kit, step }) => {
-          const m = kit.step_count > 0 ? kit.step_count : step;
           const title = displayTitle(kit);
           return (
             <Link
@@ -72,7 +71,7 @@ export function ContinueShelf() {
                   {title}
                 </p>
                 <p className="mt-1 text-xs text-primary-600">
-                  Step {step} of {m}
+                  Step {step} of {kit.step_count}
                 </p>
               </div>
             </Link>

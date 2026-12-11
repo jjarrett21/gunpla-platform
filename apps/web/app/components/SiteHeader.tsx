@@ -82,7 +82,7 @@ export function SiteHeader() {
       <div className="container mx-auto flex h-full items-center justify-between px-4 sm:px-6 lg:px-8">
         <Link
           href="/"
-          className="text-lg font-bold text-gradient focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-600 focus-visible:ring-offset-2 rounded-sm"
+          className="inline-flex min-h-11 items-center text-lg font-bold text-gradient focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-600 focus-visible:ring-offset-2 rounded-sm"
         >
           Gunpla Platform
         </Link>
