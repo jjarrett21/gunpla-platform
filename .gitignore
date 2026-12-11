@@ -48,3 +48,8 @@ __pycache__/
 tools/steps/runs*/
 /yolo11*.pt
 tools/steps/yolo11*.pt
+
+# Playwright smoke/e2e output
+apps/web/e2e/artifacts/
+apps/web/test-results/
+apps/web/playwright-report/
