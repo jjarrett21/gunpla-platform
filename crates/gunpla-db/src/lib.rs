@@ -203,11 +203,32 @@ pub async fn get_kit(pool: &PgPool, id: i64) -> anyhow::Result<Option<Kit>> {
 struct KitSearchPlan {
     parsed: ParsedQuery,
     sort: KitSort,
-    full_query: String,
-    token_binds: Vec<String>,
+    raw_query: Option<String>,
+    norm_tokens: Vec<String>,
+    like_binds: Vec<String>,
+    has_tokens: bool,
 }
 
-fn kit_search_plan(q: &KitQuery) -> KitSearchPlan {
+async fn normalized_search_tokens(pool: &PgPool, tokens: &[String]) -> anyhow::Result<Vec<String>> {
+    if tokens.is_empty() {
+        return Ok(vec![]);
+    }
+    let rows: Vec<String> = sqlx::query_scalar(
+        r#"
+        SELECT n
+        FROM unnest($1::text[]) WITH ORDINALITY AS t(tok, i),
+        LATERAL (SELECT public.gunpla_norm(tok) AS n) x
+        WHERE n <> ''
+        ORDER BY i
+        "#,
+    )
+    .bind(tokens)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
+async fn build_kit_search_plan(pool: &PgPool, q: &KitQuery) -> anyhow::Result<KitSearchPlan> {
     let parsed = q
         .q
         .as_deref()
@@ -217,20 +238,26 @@ fn kit_search_plan(q: &KitQuery) -> KitSearchPlan {
             tokens: vec![],
         });
 
+    let norm_tokens = normalized_search_tokens(pool, &parsed.tokens).await?;
+    let has_tokens = !norm_tokens.is_empty();
     let sort = match q.sort {
+        Some(KitSort::Relevance) if !has_tokens => KitSort::Newest,
         Some(s) => s,
-        None if parsed.tokens.is_empty() => KitSort::Newest,
+        None if !has_tokens => KitSort::Newest,
         None => KitSort::Relevance,
     };
 
-    let full_query = parsed.tokens.join(" ");
+    let like_binds: Vec<String> = norm_tokens.iter().map(|t| escape_like(t)).collect();
+    let raw_query = q.q.as_ref().filter(|s| !s.is_empty()).cloned();
 
-    KitSearchPlan {
-        token_binds: parsed.tokens.iter().map(|t| escape_like(t)).collect(),
+    Ok(KitSearchPlan {
         parsed,
         sort,
-        full_query,
-    }
+        raw_query,
+        like_binds,
+        norm_tokens,
+        has_tokens,
+    })
 }
 
 fn push_sql_where<'a>(needs_where: &mut bool, builder: &mut QueryBuilder<'a, Postgres>) {
@@ -279,24 +306,22 @@ fn append_token_primary<'a>(
     needs_where: &mut bool,
     plan: &KitSearchPlan,
 ) {
-    if plan.parsed.tokens.is_empty() {
+    if !plan.has_tokens {
         return;
     }
-    for tok in &plan.token_binds {
+    for (tok, like) in plan.norm_tokens.iter().zip(&plan.like_binds) {
         push_sql_where(needs_where, builder);
         builder.push("(");
         if tok.chars().count() > 1 {
-            builder.push(
-                "(kits.search_words LIKE '%' || gunpla_norm(",
-            );
-            builder.push_bind(tok.clone());
-            builder.push(") || '%' ESCAPE '\\' OR kits.search_compact LIKE '%' || gunpla_norm(");
-            builder.push_bind(tok.clone());
-            builder.push(") || '%' ESCAPE '\\')");
+            builder.push("(kits.search_words LIKE '%' || ");
+            builder.push_bind(like.clone());
+            builder.push(" || '%' ESCAPE '\\' OR kits.search_compact LIKE '%' || ");
+            builder.push_bind(like.clone());
+            builder.push(" || '%' ESCAPE '\\')");
         } else {
-            builder.push("kits.search_words ~ ('(^| )' || gunpla_norm(");
+            builder.push("kits.search_words ~ ('(^| )' || ");
             builder.push_bind(tok.clone());
-            builder.push("))");
+            builder.push(")");
         }
         builder.push(")");
     }
@@ -307,11 +332,11 @@ fn append_token_fuzzy<'a>(
     needs_where: &mut bool,
     plan: &KitSearchPlan,
 ) {
-    for tok in &plan.token_binds {
+    for tok in &plan.norm_tokens {
         push_sql_where(needs_where, builder);
-        builder.push("word_similarity(gunpla_norm(");
+        builder.push("word_similarity(");
         builder.push_bind(tok.clone());
-        builder.push("), kits.search_words) >= 0.5");
+        builder.push(", kits.search_words) >= 0.5");
     }
 }
 
@@ -320,37 +345,37 @@ fn append_relevance_score(
     plan: &KitSearchPlan,
 ) {
     builder.push(" (0");
-    if !plan.parsed.tokens.is_empty() {
+    if plan.has_tokens {
         builder.push(" + CASE WHEN ");
-        for (i, tok) in plan.token_binds.iter().enumerate() {
+        for (i, tok) in plan.norm_tokens.iter().enumerate() {
             if i > 0 {
                 builder.push(" AND ");
             }
-            builder.push("(position(gunpla_norm(");
+            builder.push("(position(");
             builder.push_bind(tok.clone());
-            builder.push(") IN gunpla_norm(COALESCE(kits.name_en, ''))) > 0)");
+            builder.push(" IN gunpla_norm(COALESCE(kits.name_en, ''))) > 0)");
         }
         builder.push(" THEN 3 ELSE 0 END");
 
-        if let Some(first) = plan.token_binds.first() {
+        if let Some(first) = plan.norm_tokens.first() {
             builder.push(" + CASE WHEN (");
             builder.push(
                 "array_to_string((string_to_array(gunpla_norm(COALESCE(kits.name_en, '')), ' '))[1:3], ' ')",
             );
-            builder.push(" LIKE '% ' || gunpla_norm(");
+            builder.push(" LIKE '% ' || ");
             builder.push_bind(first.clone());
-            builder.push(") || '%' OR split_part(gunpla_norm(COALESCE(kits.name_en, '')), ' ', 1) = gunpla_norm(");
+            builder.push(" || '%' OR split_part(gunpla_norm(COALESCE(kits.name_en, '')), ' ', 1) = ");
             builder.push_bind(first.clone());
-            builder.push(")) THEN 2 ELSE 0 END");
+            builder.push(") THEN 2 ELSE 0 END");
         }
 
         builder.push(
-            " - CASE WHEN (kits.name_en ~* '(LIMITED|GUNDAM BASE)' OR kits.name ~* 'ガンダムベース') THEN 2 ELSE 0 END",
+            " - CASE WHEN (kits.name ~* '(LIMITED|GUNDAM BASE|ガンダムベース)' OR kits.name_en ~* '(LIMITED|GUNDAM BASE|ガンダムベース)') THEN 2 ELSE 0 END",
         );
 
-        if !plan.full_query.is_empty() {
+        if let Some(raw) = &plan.raw_query {
             builder.push(" + similarity(kits.search_words, gunpla_norm(");
-            builder.push_bind(plan.full_query.clone());
+            builder.push_bind(raw.clone());
             builder.push("))");
         }
     }
@@ -362,17 +387,19 @@ fn append_order(
     plan: &KitSearchPlan,
     fuzzy: bool,
 ) {
-    builder.push(" ORDER BY kits.manual_ready_at IS NOT NULL DESC");
     if fuzzy {
-        builder.push(", fuzzy_score DESC");
-    } else if plan.sort == KitSort::Relevance {
-        builder.push(", relevance_score DESC");
+        builder.push(" ORDER BY fuzzy_score DESC, kits.manual_ready_at IS NOT NULL DESC");
+    } else {
+        builder.push(" ORDER BY kits.manual_ready_at IS NOT NULL DESC");
+        if plan.sort == KitSort::Relevance && plan.has_tokens {
+            builder.push(", relevance_score DESC");
+        }
     }
     builder.push(", kits.release_date DESC NULLS LAST, kits.id DESC");
 }
 
 pub async fn list_kits(pool: &PgPool, q: &KitQuery) -> anyhow::Result<KitPage> {
-    let plan = kit_search_plan(q);
+    let plan = build_kit_search_plan(pool, q).await?;
 
     async fn count_for(
         pool: &PgPool,
@@ -393,7 +420,7 @@ pub async fn list_kits(pool: &PgPool, q: &KitQuery) -> anyhow::Result<KitPage> {
     }
 
     let mut fuzzy = false;
-    let total = if plan.parsed.tokens.is_empty() || q.ids.is_some() {
+    let total = if !plan.has_tokens || q.ids.is_some() {
         count_for(pool, q, &plan, false).await?
     } else {
         let primary = count_for(pool, q, &plan, false).await?;
@@ -412,19 +439,19 @@ pub async fn list_kits(pool: &PgPool, q: &KitQuery) -> anyhow::Result<KitPage> {
     list_builder.push(STEP_COUNT_SQL);
     if fuzzy {
         list_builder.push(", (");
-        for (i, tok) in plan.token_binds.iter().enumerate() {
+        for (i, tok) in plan.norm_tokens.iter().enumerate() {
             if i > 0 {
                 list_builder.push(" + ");
             }
-            list_builder.push("word_similarity(gunpla_norm(");
+            list_builder.push("word_similarity(");
             list_builder.push_bind(tok.clone());
-            list_builder.push("), kits.search_words)");
+            list_builder.push(", kits.search_words)");
         }
-        if plan.token_binds.is_empty() {
+        if plan.norm_tokens.is_empty() {
             list_builder.push("0");
         }
         list_builder.push(") AS fuzzy_score");
-    } else if plan.sort == KitSort::Relevance && !plan.parsed.tokens.is_empty() {
+    } else if plan.sort == KitSort::Relevance && plan.has_tokens {
         list_builder.push(", ");
         append_relevance_score(&mut list_builder, &plan);
         list_builder.push(" AS relevance_score");
@@ -813,8 +840,7 @@ pub async fn build_data(
         .execute(&mut *tx)
         .await?;
 
-    let sql = format!("SELECT kits.*, {STEP_COUNT_SQL} FROM kits WHERE id = $1");
-    let kit = sqlx::query_as::<_, Kit>(&sql)
+    let kit = sqlx::query_as::<_, Kit>("SELECT * FROM kits WHERE id = $1")
         .bind(kit_id)
         .fetch_optional(&mut *tx)
         .await?;

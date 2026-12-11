@@ -1,5 +1,7 @@
 use chrono::Utc;
-use gunpla_db::{get_kit, list_kits, replace_steps, upsert_kit, Kit, KitQuery, Step};
+use gunpla_db::{
+    get_kit, list_kits, replace_steps, upsert_kit, Kit, KitQuery, KitSort, Step,
+};
 use sqlx::PgPool;
 
 fn wing_zero_kit(id: i64) -> Kit {
@@ -279,6 +281,290 @@ async fn step_count_is_reported(pool: PgPool) -> sqlx::Result<()> {
     .await
     .unwrap();
     assert_eq!(page.items[0].step_count, 4);
+
+    Ok(())
+}
+
+async fn insert_gunpla(
+    pool: &PgPool,
+    id: i64,
+    name: &str,
+    name_en: Option<&str>,
+    release_date: &str,
+    manual_ready: bool,
+) {
+    let kit = Kit {
+        id,
+        name: name.to_string(),
+        name_en: name_en.map(|s| s.to_string()),
+        product_code: format!("p{id}"),
+        brand: "HG".to_string(),
+        series: "s".to_string(),
+        grade: Some("HG".to_string()),
+        is_gunpla: true,
+        release_date: Some(release_date.to_string()),
+        image_url: format!("https://example.com/{id}.jpg"),
+        pdf_url: None,
+        page_count: None,
+        crawled_at: Utc::now(),
+        manual_ready_at: None,
+        has_manual: false,
+        step_count: 0,
+    };
+    upsert_kit(pool, &kit).await.unwrap();
+    if manual_ready {
+        sqlx::query("UPDATE kits SET manual_ready_at = now() WHERE id = $1")
+            .bind(id)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn sql_empty_norm_token_behaves_like_no_query(pool: PgPool) -> sqlx::Result<()> {
+    insert_gunpla(&pool, 501, "kit a", Some("HG ALPHA"), "2024-01", true).await;
+    insert_gunpla(&pool, 502, "kit b", Some("HG BETA"), "2024-02", true).await;
+
+    let baseline = list_kits(
+        &pool,
+        &KitQuery {
+            q: None,
+            grade: None,
+            gunpla_only: true,
+            manual_only: false,
+            sort: None,
+            ids: None,
+            page: 1,
+            per_page: 100,
+        },
+    )
+    .await
+    .unwrap();
+
+    let page = list_kits(
+        &pool,
+        &KitQuery {
+            q: Some("١".to_string()),
+            grade: None,
+            gunpla_only: true,
+            manual_only: false,
+            sort: None,
+            ids: None,
+            page: 1,
+            per_page: 100,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(page.total, baseline.total);
+    assert!(!page.fuzzy);
+    let base_ids: Vec<i64> = baseline.items.iter().map(|k| k.id).collect();
+    let got_ids: Vec<i64> = page.items.iter().map(|k| k.id).collect();
+    assert_eq!(got_ids, base_ids);
+
+    Ok(())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn explicit_relevance_without_tokens_uses_newest(pool: PgPool) -> sqlx::Result<()> {
+    insert_gunpla(&pool, 511, "n/a", Some("HG OLD"), "2020-01", true).await;
+    insert_gunpla(&pool, 512, "n/a", Some("HG NEW"), "2024-06", true).await;
+
+    let page = list_kits(
+        &pool,
+        &KitQuery {
+            q: Some("/".to_string()),
+            grade: None,
+            gunpla_only: true,
+            manual_only: false,
+            sort: Some(KitSort::Relevance),
+            ids: None,
+            page: 1,
+            per_page: 100,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(page.total, 2);
+    assert!(!page.fuzzy);
+    assert_eq!(page.items[0].id, 512);
+    assert_eq!(page.items[1].id, 511);
+
+    Ok(())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn limited_penalty_checks_name_and_name_en(pool: PgPool) -> sqlx::Result<()> {
+    insert_gunpla(
+        &pool,
+        521,
+        "HG ZAKU II LIMITED",
+        Some("HG ZAKU II"),
+        "2024-01",
+        true,
+    )
+    .await;
+    insert_gunpla(
+        &pool,
+        522,
+        "HG ZAKU II",
+        Some("HG ZAKU II PLAIN"),
+        "2024-01",
+        true,
+    )
+    .await;
+    insert_gunpla(
+        &pool,
+        523,
+        "HG RX-78",
+        Some("HG ガンダムベース限定 RX-78"),
+        "2024-01",
+        true,
+    )
+    .await;
+    insert_gunpla(
+        &pool,
+        524,
+        "HG RX-78 PLAIN",
+        Some("HG RX-78 PLAIN"),
+        "2024-01",
+        true,
+    )
+    .await;
+
+    let page = list_kits(
+        &pool,
+        &KitQuery {
+            q: Some("zaku".to_string()),
+            grade: None,
+            gunpla_only: true,
+            manual_only: true,
+            sort: Some(KitSort::Relevance),
+            ids: None,
+            page: 1,
+            per_page: 100,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(page.items.iter().map(|k| k.id).collect::<Vec<_>>(), vec![522, 521]);
+
+    let page = list_kits(
+        &pool,
+        &KitQuery {
+            q: Some("rx-78".to_string()),
+            grade: None,
+            gunpla_only: true,
+            manual_only: true,
+            sort: Some(KitSort::Relevance),
+            ids: None,
+            page: 1,
+            per_page: 100,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(page.items.iter().map(|k| k.id).collect::<Vec<_>>(), vec![524, 523]);
+
+    Ok(())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn fuzzy_sorts_similarity_before_manual_ready(pool: PgPool) -> sqlx::Result<()> {
+    insert_gunpla(
+        &pool,
+        531,
+        "n/a",
+        Some("HG GUNDAM BARBATOS LUPUS"),
+        "2024-01",
+        true,
+    )
+    .await;
+    insert_gunpla(
+        &pool,
+        532,
+        "n/a",
+        Some("HG GUNDAM BARBATOS LUPI"),
+        "2024-02",
+        false,
+    )
+    .await;
+
+    let page = list_kits(
+        &pool,
+        &KitQuery {
+            q: Some("barbatos lupis".to_string()),
+            grade: None,
+            gunpla_only: true,
+            manual_only: false,
+            sort: None,
+            ids: None,
+            page: 1,
+            per_page: 100,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert!(page.fuzzy);
+    assert_eq!(page.items.len(), 2);
+    assert_eq!(page.items[0].id, 532);
+    assert_eq!(page.items[1].id, 531);
+
+    Ok(())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn relevance_similarity_uses_full_raw_query(pool: PgPool) -> sqlx::Result<()> {
+    for (id, name_en, release) in [
+        (541_i64, "MG 1/100 WING GUNDAM ZERO EW", "2024-01"),
+        (542_i64, "MG 1/100 ZAKU II Ver.2.0", "2024-02"),
+    ] {
+        let kit = Kit {
+            id,
+            name: name_en.to_string(),
+            name_en: Some(name_en.to_string()),
+            product_code: format!("p{id}"),
+            brand: "MG".to_string(),
+            series: "s".to_string(),
+            grade: Some("MG".to_string()),
+            is_gunpla: true,
+            release_date: Some(release.to_string()),
+            image_url: format!("https://example.com/{id}.jpg"),
+            pdf_url: None,
+            page_count: None,
+            crawled_at: Utc::now(),
+            manual_ready_at: None,
+            has_manual: false,
+            step_count: 0,
+        };
+        upsert_kit(&pool, &kit).await.unwrap();
+        sqlx::query("UPDATE kits SET manual_ready_at = now() WHERE id = $1")
+            .bind(id)
+            .execute(&pool)
+            .await?;
+    }
+
+    let page = list_kits(
+        &pool,
+        &KitQuery {
+            q: Some("mg zaku".to_string()),
+            grade: None,
+            gunpla_only: true,
+            manual_only: true,
+            sort: Some(KitSort::Relevance),
+            ids: None,
+            page: 1,
+            per_page: 100,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(page.items.first().map(|k| k.id), Some(542));
 
     Ok(())
 }
