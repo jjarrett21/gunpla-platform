@@ -63,6 +63,9 @@ export function listProgress(): { kitId: number; seq: number; at: number }[] {
         continue;
       }
       const kitId = Number(match[1]);
+      if (!Number.isSafeInteger(kitId) || String(kitId) !== match[1]) {
+        continue;
+      }
       const seq = parseStoredSeq(localStorage.getItem(key));
       if (seq === null) {
         continue;

@@ -1,4 +1,9 @@
-import type { SearchState } from "./search";
+import { GRADES, type SearchState } from "./search";
+
+// API rejects params over 200 code points or containing NUL.
+const MAX_PARAM = 200;
+const clean = (v: string) =>
+  Array.from(v.replace(/\0/g, "")).slice(0, MAX_PARAM).join("");
 
 export const apiBase = () =>
   process.env.API_URL ||
@@ -96,16 +101,20 @@ export async function searchKits(
   signal?: AbortSignal,
 ): Promise<KitList> {
   const params = new URLSearchParams();
-  if (s.q !== "") {
-    params.set("q", s.q);
+  const q = clean(s.q);
+  if (q !== "") {
+    params.set("q", q);
   }
-  if (s.grade !== null) {
+  if (s.grade !== null && (GRADES as readonly string[]).includes(s.grade)) {
     params.set("grade", s.grade);
   }
   if (s.manual) {
     params.set("manual", "1");
   }
-  params.set("page", String(page));
+  params.set(
+    "page",
+    String(Number.isSafeInteger(page) && page > 0 ? page : 1),
+  );
   const response = await fetch(`${apiBase()}/api/v1/kits?${params}`, {
     signal,
   });
@@ -116,10 +125,10 @@ export async function searchKits(
 }
 
 export async function fetchKitsByIds(ids: number[]): Promise<Kit[]> {
-  if (ids.length === 0) {
+  const slice = ids.filter((id) => Number.isSafeInteger(id)).slice(0, 50);
+  if (slice.length === 0) {
     return [];
   }
-  const slice = ids.slice(0, 50);
   const params = new URLSearchParams({
     ids: slice.map(String).join(","),
   });

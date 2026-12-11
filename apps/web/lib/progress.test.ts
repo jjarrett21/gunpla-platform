@@ -84,6 +84,12 @@ describe("listProgress", () => {
     ]);
   });
 
+  it("skips keys whose id is not a safe integer", () => {
+    storage.set("gunpla:progress:9007199254740993", "1");
+    storage.set("gunpla:progress:5", "2");
+    expect(listProgress()).toEqual([{ kitId: 5, seq: 2, at: 0 }]);
+  });
+
   it("skips corrupt progress values", () => {
     storage.set("gunpla:progress:1", "abc");
     storage.set("gunpla:progress:2", "-1");
