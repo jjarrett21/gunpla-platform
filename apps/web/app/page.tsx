@@ -7,7 +7,8 @@ import {
   draftForProgrammaticQ,
   emptyStateRecovery,
   enqueueUrlWrite,
-  reactToUrlQChange,
+  mergeFilterPatch,
+  reactToUrlChange,
   removeFirstGradeTokenFromQuery,
 } from "../lib/homeState";
 import { hasMoreItems, shouldApplyFetchResult } from "../lib/kitsUi";
@@ -45,6 +46,8 @@ function HomeContent() {
 
   const urlStateRef = useRef(urlState);
   urlStateRef.current = urlState;
+  const inputQRef = useRef(inputQ);
+  inputQRef.current = inputQ;
 
   const cancelDebounce = useCallback(() => {
     if (debounceRef.current !== null) {
@@ -55,19 +58,22 @@ function HomeContent() {
 
   const writeUrl = useCallback(
     (next: SearchState) => {
+      const serialized = writeSearchState(next);
       pendingWritesRef.current = enqueueUrlWrite(
         pendingWritesRef.current,
-        next.q,
+        serialized,
       );
-      const qs = writeSearchState(next);
-      router.replace(qs === "" ? "/" : `/?${qs}`, { scroll: false });
+      router.replace(serialized === "" ? "/" : `/?${serialized}`, {
+        scroll: false,
+      });
     },
     [router],
   );
 
   useEffect(() => {
     setInputQ((draft) => {
-      const effect = reactToUrlQChange(
+      const effect = reactToUrlChange(
+        stateKey,
         urlState.q,
         draft,
         pendingWritesRef.current,
@@ -80,7 +86,7 @@ function HomeContent() {
       }
       return effect.state.draftQ;
     });
-  }, [urlState.q, cancelDebounce]);
+  }, [stateKey, urlState.q, cancelDebounce]);
 
   const commitState = useCallback(
     (next: SearchState) => {
@@ -91,11 +97,14 @@ function HomeContent() {
     [cancelDebounce, writeUrl],
   );
 
-  const patchState = useCallback(
+  const patchFilterState = useCallback(
     (patch: Partial<SearchState>) => {
-      commitState({ ...urlStateRef.current, ...patch });
+      cancelDebounce();
+      writeUrl(
+        mergeFilterPatch(urlStateRef.current, inputQRef.current, patch),
+      );
     },
-    [commitState],
+    [cancelDebounce, writeUrl],
   );
 
   useEffect(() => {
@@ -220,7 +229,7 @@ function HomeContent() {
           />
         </div>
         <div className="mb-6">
-          <GradeChips state={urlState} onChange={patchState} />
+          <GradeChips state={urlState} onChange={patchFilterState} />
         </div>
 
         {showShelf && <ContinueShelf />}
@@ -248,15 +257,16 @@ function HomeContent() {
           <EmptyState
             q={urlState.q}
             recovery={recovery}
-            onClearFilters={() => patchState({ grade: null })}
-            onIncludeWithoutManual={() => patchState({ manual: false })}
+            onClearFilters={() => patchFilterState({ grade: null })}
+            onIncludeWithoutManual={() => patchFilterState({ manual: false })}
             onSearchAllGrades={() => {
               if (recovery.searchAllGradesRemovesQueryToken) {
-                patchState({
+                commitState({
+                  ...urlStateRef.current,
                   q: removeFirstGradeTokenFromQuery(urlState.q),
                 });
               } else {
-                patchState({ grade: null });
+                patchFilterState({ grade: null });
               }
             }}
           />

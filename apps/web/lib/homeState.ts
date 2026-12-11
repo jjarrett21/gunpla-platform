@@ -1,3 +1,5 @@
+import type { SearchState } from "./search";
+
 export type UrlDraftSyncState = {
   draftQ: string;
   pendingWrites: string[];
@@ -9,24 +11,28 @@ export type UrlDraftSyncEffect = {
   cancelDebounce: boolean;
 };
 
-/** Record a query value we are writing to the URL (FIFO acknowledgements). */
-export function enqueueUrlWrite(pendingWrites: string[], writtenQ: string): string[] {
-  return [...pendingWrites, writtenQ];
+/** Record a serialized URL write (FIFO acknowledgements). */
+export function enqueueUrlWrite(
+  pendingWrites: string[],
+  writtenKey: string,
+): string[] {
+  return [...pendingWrites, writtenKey];
 }
 
 /**
- * Apply when URL search param `q` changes.
+ * Apply when the serialized URL search state changes.
  * Pending match → our write acknowledged; stale earlier writes become superseded.
  * Superseded match → ignore a late commit we already skipped past.
- * Otherwise → external navigation: sync draft to URL and clear queues.
+ * Otherwise → external navigation: sync draft to URL q and clear queues.
  */
-export function reactToUrlQChange(
+export function reactToUrlChange(
+  urlKey: string,
   urlQ: string,
   draftQ: string,
   pendingWrites: string[],
   supersededWrites: string[],
 ): UrlDraftSyncEffect {
-  const pendingIndex = pendingWrites.indexOf(urlQ);
+  const pendingIndex = pendingWrites.indexOf(urlKey);
   if (pendingIndex !== -1) {
     const droppedBefore = pendingWrites.slice(0, pendingIndex);
     return {
@@ -39,20 +45,13 @@ export function reactToUrlQChange(
     };
   }
 
-  if (supersededWrites.includes(urlQ)) {
+  if (supersededWrites.includes(urlKey)) {
     return {
       state: {
         draftQ,
         pendingWrites,
-        supersededWrites: supersededWrites.filter((q) => q !== urlQ),
+        supersededWrites: supersededWrites.filter((key) => key !== urlKey),
       },
-      cancelDebounce: false,
-    };
-  }
-
-  if (urlQ === draftQ) {
-    return {
-      state: { draftQ, pendingWrites, supersededWrites },
       cancelDebounce: false,
     };
   }
@@ -65,6 +64,15 @@ export function reactToUrlQChange(
     },
     cancelDebounce: true,
   };
+}
+
+/** Merge a filter chip / toggle patch while keeping the in-progress search draft. */
+export function mergeFilterPatch(
+  urlState: SearchState,
+  draftQ: string,
+  patch: Partial<SearchState>,
+): SearchState {
+  return { ...urlState, q: draftQ, ...patch };
 }
 
 /** Draft to set when committing a programmatic search change (before URL write). */
