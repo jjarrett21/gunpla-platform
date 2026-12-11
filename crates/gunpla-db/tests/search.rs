@@ -667,3 +667,14 @@ async fn update_refreshes_search_columns(pool: PgPool) -> sqlx::Result<()> {
 
     Ok(())
 }
+#[sqlx::test(migrations = "./migrations")]
+async fn single_char_token_matches_word_start_after_normalisation(pool: PgPool) -> sqlx::Result<()> {
+    insert_gunpla(&pool, 1, "HG ν GUNDAM", Some("HG NU GUNDAM"), "2024-01", true).await;
+    insert_gunpla(&pool, 2, "HG MAGNUM ZAKU", Some("HG MAGNUM ZAKU"), "2024-02", true).await;
+    let mut q = acceptance_query("ν");
+    q.manual_only = false;
+    let page = list_kits(&pool, &q).await.unwrap();
+    let ids: Vec<i64> = page.items.iter().map(|k| k.id).collect();
+    assert_eq!(ids, vec![1]);
+    Ok(())
+}

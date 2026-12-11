@@ -205,17 +205,22 @@ struct KitSearchPlan {
     sort: KitSort,
     raw_query: Option<String>,
     norm_tokens: Vec<String>,
+    /// Typed as one character (e.g. "ν", which normalises to "nu"): match at a word start only.
+    word_start_only: Vec<bool>,
     like_binds: Vec<String>,
     has_tokens: bool,
 }
 
-async fn normalized_search_tokens(pool: &PgPool, tokens: &[String]) -> anyhow::Result<Vec<String>> {
+async fn normalized_search_tokens(
+    pool: &PgPool,
+    tokens: &[String],
+) -> anyhow::Result<Vec<(String, String)>> {
     if tokens.is_empty() {
         return Ok(vec![]);
     }
-    let rows: Vec<String> = sqlx::query_scalar(
+    let rows: Vec<(String, String)> = sqlx::query_as(
         r#"
-        SELECT n
+        SELECT n, tok
         FROM unnest($1::text[]) WITH ORDINALITY AS t(tok, i),
         LATERAL (SELECT public.gunpla_norm(tok) AS n) x
         WHERE n <> ''
@@ -238,7 +243,12 @@ async fn build_kit_search_plan(pool: &PgPool, q: &KitQuery) -> anyhow::Result<Ki
             tokens: vec![],
         });
 
-    let norm_tokens = normalized_search_tokens(pool, &parsed.tokens).await?;
+    let (norm_tokens, word_start_only): (Vec<String>, Vec<bool>) =
+        normalized_search_tokens(pool, &parsed.tokens)
+            .await?
+            .into_iter()
+            .map(|(n, raw)| (n, raw.chars().count() == 1))
+            .unzip();
     let has_tokens = !norm_tokens.is_empty();
     let sort = match q.sort {
         Some(KitSort::Relevance) if !has_tokens => KitSort::Newest,
@@ -256,6 +266,7 @@ async fn build_kit_search_plan(pool: &PgPool, q: &KitQuery) -> anyhow::Result<Ki
         raw_query,
         like_binds,
         norm_tokens,
+        word_start_only,
         has_tokens,
     })
 }
@@ -309,10 +320,15 @@ fn append_token_primary<'a>(
     if !plan.has_tokens {
         return;
     }
-    for (tok, like) in plan.norm_tokens.iter().zip(&plan.like_binds) {
+    for ((tok, like), &word_start) in plan
+        .norm_tokens
+        .iter()
+        .zip(&plan.like_binds)
+        .zip(&plan.word_start_only)
+    {
         push_sql_where(needs_where, builder);
         builder.push("(");
-        if tok.chars().count() > 1 {
+        if !word_start {
             builder.push("(kits.search_words LIKE '%' || ");
             builder.push_bind(like.clone());
             builder.push(" || '%' ESCAPE '\\' OR kits.search_compact LIKE '%' || ");
