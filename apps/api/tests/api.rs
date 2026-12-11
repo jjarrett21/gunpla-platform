@@ -428,6 +428,29 @@ async fn list_rejects_bad_sort(pool: PgPool) -> sqlx::Result<()> {
 }
 
 #[sqlx::test(migrations = "../../crates/gunpla-db/migrations")]
+async fn list_rejects_empty_or_padded_sort_and_accepts_50_long_ids(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    seed(&pool).await;
+    let (_dir, store) = temp_fs_store();
+    let router = test_router(pool, store);
+    let fifty: String = (5500..5550).map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+    for (uri, want) in [
+        ("/api/v1/kits?sort=".to_string(), StatusCode::BAD_REQUEST),
+        ("/api/v1/kits?sort=%20newest".to_string(), StatusCode::BAD_REQUEST),
+        (format!("/api/v1/kits?ids={fifty}"), StatusCode::OK),
+    ] {
+        let response = router
+            .clone()
+            .oneshot(Request::builder().uri(&uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), want, "{uri}");
+    }
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../crates/gunpla-db/migrations")]
 async fn list_rejects_more_than_50_ids(pool: PgPool) -> sqlx::Result<()> {
     seed(&pool).await;
     let (_dir, store) = temp_fs_store();

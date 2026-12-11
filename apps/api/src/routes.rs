@@ -52,11 +52,11 @@ const IDS_PER_PAGE: i64 = 50;
 const MAX_IDS: usize = 50;
 
 fn parse_manual_only(manual: Option<&str>) -> bool {
-    matches!(manual.map(str::trim), Some("1") | Some("true"))
+    matches!(manual, Some("1") | Some("true"))
 }
 
 fn parse_kit_sort(sort: Option<&str>) -> Result<Option<KitSort>, StatusCode> {
-    match sort.map(str::trim).filter(|s| !s.is_empty()) {
+    match sort {
         None => Ok(None),
         Some("relevance") => Ok(Some(KitSort::Relevance)),
         Some("newest") => Ok(Some(KitSort::Newest)),
@@ -68,7 +68,8 @@ fn parse_ids(ids: Option<&str>) -> Result<Option<Vec<i64>>, StatusCode> {
     let Some(raw) = ids else {
         return Ok(None);
     };
-    if raw.is_empty() {
+    // 50 ids of up to 20 chars each plus commas
+    if raw.is_empty() || raw.len() > MAX_IDS * 21 {
         return Err(StatusCode::BAD_REQUEST);
     }
     let mut parsed = Vec::new();
@@ -246,9 +247,6 @@ async fn list_kits_handler(
     }
     if let Some(ref sort) = params.sort {
         validate_optional_query_param(sort)?;
-    }
-    if let Some(ref ids) = params.ids {
-        validate_optional_query_param(ids)?;
     }
 
     let sort = parse_kit_sort(params.sort.as_deref())?;
