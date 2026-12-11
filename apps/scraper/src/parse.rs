@@ -355,5 +355,10 @@ mod grade_full_tests {
             .as_deref(),
             Some("HiRM")
         );
+        assert_eq!(parse_grade_full("その他", "x", Some("SDBFX DISPLAY STAND")), None);
+        assert_eq!(
+            parse_grade_full("その他", "x", Some("HI-RESOLUTION MODELLING TOOLS")),
+            None
+        );
     }
 }

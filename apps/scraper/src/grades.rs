@@ -22,10 +22,10 @@ pub fn grade_from_name_en(name_en: &str) -> Option<String> {
     if upper.starts_with("BB ") {
         return Some("SD".to_string());
     }
-    if upper.starts_with("HI-RESOLUTION MODEL") {
+    if upper == "HI-RESOLUTION MODEL" || upper.starts_with("HI-RESOLUTION MODEL ") {
         return Some("HiRM".to_string());
     }
-    if upper.starts_with("SDBF") {
+    if upper.split_whitespace().next() == Some("SDBF") {
         return Some("SD".to_string());
     }
 
