@@ -48,6 +48,12 @@ async fn norm_handles_greek_roman_and_punctuation(pool: PgPool) -> sqlx::Result<
         .await?;
     assert_eq!(kana, "ガンダム エアリアル");
 
+    let symbols: String = sqlx::query_scalar("SELECT gunpla_norm($1)")
+        .bind("ガンダム★【エアリアル】")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(symbols, "ガンダム エアリアル");
+
     Ok(())
 }
 
@@ -100,6 +106,16 @@ async fn update_refreshes_search_columns(pool: PgPool) -> sqlx::Result<()> {
     assert!(
         !search_words.contains("wing gundam zero"),
         "search_words = {search_words:?}"
+    );
+
+    let search_compact: String =
+        sqlx::query_scalar("SELECT search_compact FROM kits WHERE id = $1")
+            .bind(kit_id)
+            .fetch_one(&pool)
+            .await?;
+    assert!(
+        search_compact.contains("unicorngundam") && !search_compact.contains("winggundamzero"),
+        "search_compact = {search_compact:?}"
     );
 
     Ok(())

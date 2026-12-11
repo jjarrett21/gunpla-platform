@@ -5,10 +5,6 @@ use serde::Serialize;
 use sqlx::{PgPool, Postgres, QueryBuilder};
 use std::collections::HashSet;
 
-const KIT_COLUMNS: &str = "\
-    id, name, name_en, product_code, brand, series, grade, is_gunpla, release_date, \
-    image_url, pdf_url, page_count, crawled_at, manual_ready_at";
-
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct Kit {
     pub id: i64,
@@ -169,8 +165,7 @@ pub async fn kit_exists(pool: &PgPool, id: i64) -> anyhow::Result<bool> {
 }
 
 pub async fn get_kit(pool: &PgPool, id: i64) -> anyhow::Result<Option<Kit>> {
-    let q = format!("SELECT {KIT_COLUMNS} FROM kits WHERE id = $1");
-    let kit = sqlx::query_as::<_, Kit>(&q)
+    let kit = sqlx::query_as::<_, Kit>("SELECT * FROM kits WHERE id = $1")
         .bind(id)
         .fetch_optional(pool)
         .await?
@@ -221,7 +216,7 @@ pub async fn list_kits(pool: &PgPool, q: &KitQuery) -> anyhow::Result<(Vec<Kit>,
 
     let per_page = q.per_page.clamp(1, 100);
     let offset = (q.page.max(1) - 1).saturating_mul(per_page);
-    let mut list_builder = QueryBuilder::new(format!("SELECT {KIT_COLUMNS} FROM kits"));
+    let mut list_builder = QueryBuilder::new("SELECT * FROM kits");
     append_kit_filters(&mut list_builder, q);
     list_builder.push(" ORDER BY release_date DESC NULLS LAST, id DESC LIMIT ");
     list_builder.push_bind(per_page);
@@ -241,9 +236,7 @@ pub async fn list_kits(pool: &PgPool, q: &KitQuery) -> anyhow::Result<(Vec<Kit>,
 pub async fn kits_needing_pages(pool: &PgPool, limit: i64) -> anyhow::Result<Vec<Kit>> {
     let kits = sqlx::query_as::<_, Kit>(
         r#"
-        SELECT id, name, name_en, product_code, brand, series, grade, is_gunpla, release_date,
-               image_url, pdf_url, page_count, crawled_at, manual_ready_at
-        FROM kits
+        SELECT * FROM kits
         WHERE pdf_url IS NOT NULL
           AND page_count IS NULL
           AND is_gunpla = true
@@ -263,9 +256,7 @@ pub async fn kits_needing_pages(pool: &PgPool, limit: i64) -> anyhow::Result<Vec
 pub async fn kits_without_manual(pool: &PgPool, limit: i64) -> anyhow::Result<Vec<Kit>> {
     let kits = sqlx::query_as::<_, Kit>(
         r#"
-        SELECT id, name, name_en, product_code, brand, series, grade, is_gunpla, release_date,
-               image_url, pdf_url, page_count, crawled_at, manual_ready_at
-        FROM kits
+        SELECT * FROM kits
         WHERE pdf_url IS NOT NULL
           AND manual_ready_at IS NULL
           AND is_gunpla = true
@@ -593,8 +584,7 @@ pub async fn build_data(
         .execute(&mut *tx)
         .await?;
 
-    let q = format!("SELECT {KIT_COLUMNS} FROM kits WHERE id = $1");
-    let kit = sqlx::query_as::<_, Kit>(&q)
+    let kit = sqlx::query_as::<_, Kit>("SELECT * FROM kits WHERE id = $1")
         .bind(kit_id)
         .fetch_optional(&mut *tx)
         .await?;

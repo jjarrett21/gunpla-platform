@@ -1,58 +1,25 @@
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
 CREATE EXTENSION IF NOT EXISTS unaccent;
 
-CREATE OR REPLACE FUNCTION gunpla_unaccent(text)
+CREATE OR REPLACE FUNCTION public.gunpla_unaccent(text)
 RETURNS text
 LANGUAGE sql
 IMMUTABLE PARALLEL SAFE STRICT
 AS $$
-SELECT public.unaccent('unaccent', $1)
+SELECT public.unaccent('public.unaccent'::regdictionary, $1)
 $$;
 
--- Like regexp_replace(s, '[^[:alnum:]]+', ' ', 'g') on a UTF-8 locale database (keeps kana/kanji).
-CREATE OR REPLACE FUNCTION gunpla_norm_alnum_spaced(s text)
-RETURNS text
-LANGUAGE plpgsql
-IMMUTABLE PARALLEL SAFE STRICT
-AS $$
-DECLARE
-  result text := '';
-  i int := 1;
-  c text;
-  sep_run boolean := false;
-BEGIN
-  WHILE i <= length(s) LOOP
-    c := substr(s, i, 1);
-    IF (
-      (length(convert_to(c, 'UTF8')) > 1 AND c <> U&'\30FB')
-      OR c ~ '[[:alnum:]]'
-    ) THEN
-      IF sep_run AND result <> '' AND right(result, 1) <> ' ' THEN
-        result := result || ' ';
-      END IF;
-      sep_run := false;
-      result := result || c;
-    ELSE
-      sep_run := true;
-    END IF;
-    i := i + 1;
-  END LOOP;
-  RETURN btrim(result);
-END;
-$$;
-
-CREATE OR REPLACE FUNCTION gunpla_norm(s text)
+-- pg_c_utf8 makes [:alnum:] Unicode-aware (keeps kana/kanji) whatever the database locale is.
+CREATE OR REPLACE FUNCTION public.gunpla_norm(s text)
 RETURNS text
 LANGUAGE sql
 IMMUTABLE PARALLEL SAFE STRICT
 AS $$
-SELECT gunpla_norm_alnum_spaced(
-  replace(
-    gunpla_unaccent(lower(normalize(s, NFKC))),
-    E'ν',
-    'nu'
-  )
-)
+SELECT btrim(regexp_replace(
+  replace(public.gunpla_unaccent(lower(normalize(s, NFKC))), 'ν', 'nu')
+    COLLATE pg_catalog."pg_c_utf8",
+  '[^[:alnum:]]+', ' ', 'g'
+))
 $$;
 
 ALTER TABLE kits
@@ -64,7 +31,7 @@ RETURNS trigger
 LANGUAGE plpgsql
 AS $$
 BEGIN
-  NEW.search_words := gunpla_norm(
+  NEW.search_words := public.gunpla_norm(
     concat_ws(' ', NEW.name_en, NEW.name, NEW.product_code, NEW.grade, NEW.series)
   );
   NEW.search_compact := replace(NEW.search_words, ' ', '');
