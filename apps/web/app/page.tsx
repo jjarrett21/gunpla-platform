@@ -95,7 +95,8 @@ function HomeContent() {
         supersededWritesRef.current,
       );
       pendingWritesRef.current = effect.state.pendingWrites;
-      if (effect.state.pendingWrites.length < pendingBefore) {
+      // Adopt the URL as the intended state only once no newer write is still in flight.
+      if (pendingBefore > 0 && effect.state.pendingWrites.length === 0) {
         intendedStateRef.current = urlState;
       }
       supersededWritesRef.current = effect.state.supersededWrites;
@@ -117,6 +118,9 @@ function HomeContent() {
       pendingWritesRef.current = cleared.pendingWrites;
       supersededWritesRef.current = cleared.supersededWrites;
       cancelDebounce();
+      const restored = readSearchState(new URLSearchParams(window.location.search));
+      intendedStateRef.current = restored;
+      setInputQ(restored.q);
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
@@ -292,7 +296,13 @@ function HomeContent() {
           />
         </div>
         <div className="mb-6">
-          <GradeChips state={urlState} onChange={patchFilterState} />
+          <GradeChips
+            state={urlState}
+            onChange={patchFilterState}
+            onToggleManual={() =>
+              patchFilterState({ manual: !intendedStateRef.current.manual })
+            }
+          />
         </div>
 
         {showShelf && <ContinueShelf />}

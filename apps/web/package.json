@@ -11,7 +11,7 @@
     "check-types": "tsc --noEmit",
     "test": "vitest run",
     "e2e": "playwright test",
-    "e2e:seed-local": "bash -c 'mkdir -p ../../data/objects/kits/642/steps && for i in 0 1 2 3 4; do cp public/e2e/step.webp ../../data/objects/kits/642/steps/${i}-e2e0000${i}.webp; done && psql postgres:///gunpla_catalog -f e2e/fixtures/seed-published-build.sql'"
+    "e2e:seed-local": "bash -c 'mkdir -p ../../data/objects/kits/642/steps && for i in 0 1 2 3 4; do cp public/e2e/step.webp ../../data/objects/kits/642/steps/${i}-e2e0000${i}.webp; done && env -u PGHOST -u PGHOSTADDR -u PGPORT -u PGSERVICE -u PGSERVICEFILE -u PGDATABASE -u PGPASSWORD -u DATABASE_URL psql -X -v ON_ERROR_STOP=1 \"postgres:///gunpla_catalog\" -f e2e/fixtures/seed-published-build.sql'"
   },
   "dependencies": {
     "@repo/ui": "*",

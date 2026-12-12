@@ -1,3 +1,6 @@
+-- Block catalog writes until commit so no row is indexed with the old function mid-migration.
+LOCK TABLE kits IN SHARE ROW EXCLUSIVE MODE;
+
 -- lower() must use Unicode case rules whatever the database locale: under libc "C",
 -- lower('Ν') stays 'Ν', so collate lower's argument (not its result) to pg_c_utf8.
 CREATE OR REPLACE FUNCTION public.gunpla_norm(s text)

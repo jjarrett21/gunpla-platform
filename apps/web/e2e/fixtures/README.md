@@ -11,10 +11,10 @@
    done
    ```
 
-2. Seed the database (refuses any database other than `gunpla_catalog`):
+2. Seed the database (refuses any database other than `gunpla_catalog`, and any TCP connection — local Unix socket only):
 
    ```bash
-   psql postgres:///gunpla_catalog -f seed-published-build.sql
+   env -u PGHOST -u PGHOSTADDR -u PGPORT -u PGSERVICE psql -X -v ON_ERROR_STOP=1 "postgres:///gunpla_catalog" -f seed-published-build.sql
    ```
 
 Or from `apps/web`: `npm run e2e:seed-local`

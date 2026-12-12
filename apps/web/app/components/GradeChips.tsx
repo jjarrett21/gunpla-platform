@@ -5,12 +5,14 @@ import { GRADES, type SearchState } from "../../lib/search";
 type GradeChipsProps = {
   state: SearchState;
   onChange: (patch: Partial<SearchState>) => void;
+  // Toggles against the latest intended state, so two quick taps cancel out.
+  onToggleManual: () => void;
 };
 
 const chipBase =
   "shrink-0 min-h-11 rounded-full px-4 py-2 text-sm font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-600 focus-visible:ring-offset-2";
 
-export function GradeChips({ state, onChange }: GradeChipsProps) {
+export function GradeChips({ state, onChange, onToggleManual }: GradeChipsProps) {
   const allActive = state.grade === null;
 
   return (
@@ -48,7 +50,7 @@ export function GradeChips({ state, onChange }: GradeChipsProps) {
       <button
         type="button"
         aria-pressed={state.manual}
-        onClick={() => onChange({ manual: !state.manual })}
+        onClick={onToggleManual}
         className={`${chipBase} ${
           state.manual
             ? "bg-green-600 text-white"

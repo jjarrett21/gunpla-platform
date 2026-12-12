@@ -129,7 +129,7 @@ pub struct KitPage {
 }
 
 const TITLE_PREFIX_STRIPPED: &str =
-    "regexp_replace(regexp_replace(gunpla_norm(COALESCE(kits.name_en, '')), '^(hg|rg|mg|pg|eg|sd|mgsd|mgex|fm|re 100|hirm) ', ''), '^(1 )?[0-9]+ [0-9]+ ', '')";
+    "regexp_replace(regexp_replace(gunpla_norm(COALESCE(kits.name_en, '')), '^(hg|rg|mg|pg|eg|sd|mgsd|mgex|fm|re 100|re100|hirm) ', ''), '^1 [0-9]+ ', '')";
 
 const STEP_COUNT_SQL: &str =
     // Viewer steps are grouped by seq (one seq can have several part rows).
