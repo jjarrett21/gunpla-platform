@@ -226,6 +226,13 @@ function HomeContent() {
   const showShelf = urlState.q === "";
   const showEmpty = !loading && !error && items.length === 0;
   const recovery = emptyStateRecovery(urlState);
+  const resultsState: "loading" | "ready" | "empty" | null = error
+    ? null
+    : loading
+      ? "loading"
+      : showEmpty
+        ? "empty"
+        : "ready";
 
   return (
     <main className="min-h-screen bg-gray-50">
@@ -263,34 +270,43 @@ function HomeContent() {
           </div>
         )}
 
-        {showEmpty && (
-          <EmptyState
-            q={urlState.q}
-            recovery={recovery}
-            onClearFilters={() => patchFilterState({ grade: null })}
-            onIncludeWithoutManual={() => patchFilterState({ manual: false })}
-            onSearchAllGrades={() => {
-              if (recovery.searchAllGradesRemovesQueryToken) {
-                commitState({
-                  ...urlStateRef.current,
-                  q: removeFirstGradeTokenFromQuery(urlState.q),
-                });
-              } else {
-                patchFilterState({ grade: null });
+        <div
+          {...(resultsState !== null
+            ? {
+                "data-results-for": urlState.q,
+                "data-results-state": resultsState,
               }
-            }}
-          />
-        )}
+            : {})}
+        >
+          {showEmpty && (
+            <EmptyState
+              q={urlState.q}
+              recovery={recovery}
+              onClearFilters={() => patchFilterState({ grade: null })}
+              onIncludeWithoutManual={() => patchFilterState({ manual: false })}
+              onSearchAllGrades={() => {
+                if (recovery.searchAllGradesRemovesQueryToken) {
+                  commitState({
+                    ...urlStateRef.current,
+                    q: removeFirstGradeTokenFromQuery(urlState.q),
+                  });
+                } else {
+                  patchFilterState({ grade: null });
+                }
+              }}
+            />
+          )}
 
-        {!error && !showEmpty && (
-          <KitGrid
-            items={items}
-            total={total}
-            loading={loading}
-            loadingMore={loadingMore}
-            onLoadMore={loadMore}
-          />
-        )}
+          {!error && !showEmpty && (
+            <KitGrid
+              items={items}
+              total={total}
+              loading={loading}
+              loadingMore={loadingMore}
+              onLoadMore={loadMore}
+            />
+          )}
+        </div>
       </div>
     </main>
   );
