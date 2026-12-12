@@ -105,15 +105,6 @@ async function artifact(
   });
 }
 
-function artifactPending(
-  page: Page,
-  testInfo: TestInfo,
-  beat: string,
-  slug: string,
-) {
-  return artifact(page, testInfo, beat, slug);
-}
-
 async function openHomeForSearch(page: Page) {
   if (process.env.E2E_MANUAL === "0") {
     await page.goto("/?manual=0");
@@ -173,7 +164,7 @@ async function expectCommittedSearchQuality(
   timeoutMs = 10_000,
 ): Promise<CardSnapshot[]> {
   const snap = await waitForResultsMarker(page, q, "ready", timeoutMs);
-  if (!snap.cards.some((c) => pattern.test(c.title))) {
+  if (!snap.cards.slice(0, 4).some((c) => pattern.test(c.title))) {
     return failSearch(page, q);
   }
   return snap.cards;
@@ -254,11 +245,11 @@ test.describe("UX journeys", () => {
       page,
       q,
       1_000,
-      (snapshot) => snapshot.some((c) => pattern.test(c.title)),
+      (snapshot) => snapshot.slice(0, 4).some((c) => pattern.test(c.title)),
     );
     await artifact(page, testInfo, "02", "search-wing-zero");
 
-    const match = cards.find((c) => pattern.test(c.title));
+    const match = cards.slice(0, 4).find((c) => pattern.test(c.title));
     const href = match?.href;
     if (!href) {
       return failSearch(page, q);
@@ -448,7 +439,8 @@ test.describe("UX journeys", () => {
     const emptyVisible = await page
       .getByText('No kits match "zzzzqq"')
       .isVisible();
-    if (!emptyVisible || snap.cards.length > 0) {
+    const pageWideCards = await page.locator('[data-testid="kit-card"]').count();
+    if (!emptyVisible || snap.cards.length > 0 || pageWideCards > 0) {
       return failSearch(page, q);
     }
     await artifact(page, testInfo, "01", "empty-state");
@@ -466,7 +458,11 @@ test.describe("UX journeys", () => {
       await search.pressSequentially(ch, { delay: 30 });
     }
 
-    const typingShot = artifactPending(page, testInfo, "01", "typed-wing-zero");
+    // Started before observation so it can't extend the deadline; rejection is captured, then rethrown below.
+    const typingShot = artifact(page, testInfo, "01", "typed-wing-zero").then(
+      () => null,
+      (err: unknown) => err,
+    );
 
     await observeCommittedSearchWithin(
       page,
@@ -475,7 +471,8 @@ test.describe("UX journeys", () => {
       (cards) => cards.length > 0 && /wing/i.test(cards[0]?.title ?? ""),
     );
 
-    await typingShot;
+    const typingShotError = await typingShot;
+    if (typingShotError) throw typingShotError;
     await artifact(page, testInfo, "02", "debounced-results");
   });
 });
