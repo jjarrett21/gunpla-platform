@@ -44,6 +44,8 @@ function HomeContent() {
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Search state the current items were fetched for; differs from stateKey until the new fetch lands.
+  const [itemsKey, setItemsKey] = useState<string | null>(null);
 
   const urlStateRef = useRef(urlState);
   urlStateRef.current = urlState;
@@ -173,6 +175,7 @@ function HomeContent() {
             setItems((prev) => [...prev, ...data.items]);
           } else {
             setItems(data.items);
+            setItemsKey(writeSearchState(state));
           }
           setTotal(data.total);
           setPage(data.page);
@@ -228,7 +231,7 @@ function HomeContent() {
   const recovery = emptyStateRecovery(urlState);
   const resultsState: "loading" | "ready" | "empty" | null = error
     ? null
-    : loading
+    : loading || itemsKey !== stateKey
       ? "loading"
       : showEmpty
         ? "empty"

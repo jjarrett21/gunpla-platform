@@ -61,7 +61,8 @@ export function KitGrid({
         ))}
       </div>
       {more && (
-        <div className="mt-6 flex flex-col items-center gap-3">
+        // Never scroll-anchor to the load-more area: appended cards would drag the page down and re-trigger loading.
+        <div className="mt-6 flex flex-col items-center gap-3 [overflow-anchor:none]">
           <div ref={sentinelRef} className="h-1 w-full" aria-hidden="true" />
           <button
             type="button"

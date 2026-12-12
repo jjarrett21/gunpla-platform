@@ -27,7 +27,7 @@ export function KitCard({ kit }: { kit: Kit }) {
       data-testid="kit-card"
       className="flex flex-col overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-600 focus-visible:ring-offset-2"
     >
-      <div className="relative aspect-[4/3] bg-gray-100">
+      <div className="relative aspect-[4/3] overflow-hidden bg-gray-100">
         {kit.image_url ? (
           <img
             src={kit.image_url}
