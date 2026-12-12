@@ -625,6 +625,7 @@ async fn build_returns_ordered_steps_with_boxes(pool: PgPool) -> sqlx::Result<()
         .unwrap();
 
     let (_dir, store) = temp_fs_store();
+    let pool_for_count = pool.clone();
     let router = test_router(pool, store);
 
     let response = router
@@ -640,6 +641,8 @@ async fn build_returns_ordered_steps_with_boxes(pool: PgPool) -> sqlx::Result<()
     let json = body_json(response).await;
     let steps_json = json["steps"].as_array().unwrap();
     assert_eq!(steps_json.len(), 3);
+    let kit = gunpla_db::get_kit(&pool_for_count, kit_id).await.unwrap().unwrap();
+    assert_eq!(kit.step_count, 3, "step_count must match the viewer's grouped steps");
     assert_eq!(steps_json[0]["seq"], 0);
     assert_eq!(steps_json[1]["seq"], 1);
     assert_eq!(steps_json[2]["seq"], 2);

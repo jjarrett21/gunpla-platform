@@ -129,7 +129,8 @@ pub struct KitPage {
 }
 
 const STEP_COUNT_SQL: &str =
-    "(SELECT count(*)::bigint FROM steps s WHERE s.kit_id = kits.id) AS step_count";
+    // Viewer steps are grouped by seq (one seq can have several part rows).
+    "(SELECT count(DISTINCT s.seq)::bigint FROM steps s WHERE s.kit_id = kits.id) AS step_count";
 
 pub async fn connect(url: &str) -> anyhow::Result<PgPool> {
     let pool = PgPool::connect(url).await?;

@@ -37,3 +37,20 @@ export function buildCta(
     href: `${base}?step=${step}`,
   };
 }
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** Formats scraper dates ("YYYY-MM" or "YYYY-MM-DD") without timezone shifts; unknown shapes pass through. */
+export function formatReleaseDate(raw: string | null): string | null {
+  if (raw === null || raw === "") return null;
+  const m = /^(\d{4})-(\d{2})(?:-(\d{2}))?/.exec(raw);
+  const month = m ? MONTHS[Number(m[2]) - 1] : undefined;
+  if (!m || month === undefined) return raw;
+  return m[3] ? `${month} ${Number(m[3])}, ${m[1]}` : `${month} ${m[1]}`;
+}
+
+export const CATALOG_URL_KEY = "gunpla:catalog-url";
+
+/** Where "Back to catalog" goes: the last home URL this tab visited, if it is a same-site home path. */
+export function catalogHref(stored: string | null): string {
+  return stored !== null && /^\/(\?.*)?$/.test(stored) ? stored : "/";
+}

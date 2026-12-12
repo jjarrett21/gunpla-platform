@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { buildCta, continueStepNumber, kitBuildAvailable } from "./kitPage";
+import {
+  buildCta,
+  catalogHref,
+  continueStepNumber,
+  formatReleaseDate,
+  kitBuildAvailable,
+} from "./kitPage";
 
 describe("buildCta", () => {
   const id = 42;
@@ -49,5 +55,30 @@ describe("continueStepNumber", () => {
   it("is seq + 1 clamped to step_count", () => {
     expect(continueStepNumber(4, 10)).toBe(5);
     expect(continueStepNumber(99, 5)).toBe(5);
+  });
+});
+describe("formatReleaseDate", () => {
+  it("keeps month precision and ignores timezone", () => {
+    expect(formatReleaseDate("2026-09")).toBe("Sep 2026");
+    expect(formatReleaseDate("2026-09-10")).toBe("Sep 10, 2026");
+    expect(formatReleaseDate("2026-09-01")).toBe("Sep 1, 2026");
+  });
+  it("passes through unknown shapes and empty", () => {
+    expect(formatReleaseDate("TBA")).toBe("TBA");
+    expect(formatReleaseDate("")).toBeNull();
+    expect(formatReleaseDate(null)).toBeNull();
+  });
+});
+
+describe("catalogHref", () => {
+  it("returns a stored home path", () => {
+    expect(catalogHref("/?q=wing&grade=HG")).toBe("/?q=wing&grade=HG");
+    expect(catalogHref("/")).toBe("/");
+  });
+  it("rejects anything that is not a home path", () => {
+    expect(catalogHref(null)).toBe("/");
+    expect(catalogHref("//evil.example/")).toBe("/");
+    expect(catalogHref("https://evil.example/?q=x")).toBe("/");
+    expect(catalogHref("/kits/1")).toBe("/");
   });
 });

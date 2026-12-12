@@ -1,6 +1,7 @@
 "use client";
 
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { CATALOG_URL_KEY } from "../lib/kitPage";
 import { useRouter, useSearchParams } from "next/navigation";
 import { searchKits, type Kit } from "../lib/api";
 import {
@@ -87,6 +88,15 @@ function HomeContent() {
       return effect.state.draftQ;
     });
   }, [stateKey, urlState.q, cancelDebounce]);
+
+  // Remember the catalog view so the kit page's "Back to catalog" returns to it.
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(CATALOG_URL_KEY, stateKey === "" ? "/" : `/?${stateKey}`);
+    } catch {
+      // storage unavailable: Back to catalog falls back to "/"
+    }
+  }, [stateKey]);
 
   const commitState = useCallback(
     (next: SearchState) => {

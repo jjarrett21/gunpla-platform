@@ -4,7 +4,7 @@ import {
   displayTitle,
   fetchKit,
 } from "../../../lib/api";
-import { kitBuildAvailable } from "../../../lib/kitPage";
+import { formatReleaseDate, kitBuildAvailable } from "../../../lib/kitPage";
 import { KitBuildActions } from "./KitBuildActions";
 import { KitCatalogBack } from "./KitCatalogBack";
 
@@ -15,21 +15,6 @@ export const metadata = {
 type PageProps = {
   params: Promise<{ id: string }>;
 };
-
-function formatReleaseDate(iso: string | null): string | null {
-  if (iso === null || iso === "") {
-    return null;
-  }
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) {
-    return iso;
-  }
-  return d.toLocaleDateString(undefined, {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-  });
-}
 
 export default async function KitPage({ params }: PageProps) {
   const { id } = await params;
