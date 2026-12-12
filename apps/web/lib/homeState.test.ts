@@ -124,7 +124,7 @@ describe("reactToUrlChange — filter-only write, search, then wordmark", () => 
     const kWingHg = key({ q: "wing", grade: "HG", manual: true });
     const kEmpty = key({ q: "", grade: null, manual: true });
 
-    const pending = enqueueUrlWrite([], kHg);
+    let pending = enqueueUrlWrite([], kHg);
     const ackHg = reactToUrlChange(kHg, "", "wing", pending, []);
     expect(ackHg.state.draftQ).toBe("wing");
 
