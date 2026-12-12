@@ -587,6 +587,13 @@ async fn norm_handles_greek_roman_and_punctuation(pool: PgPool) -> sqlx::Result<
         .await?;
     assert_eq!(upper_nu, lower_nu);
 
+    // Not a nu special case: all uppercase non-ASCII must lowercase under any DB locale.
+    let sazabi: String = sqlx::query_scalar("SELECT gunpla_norm($1)")
+        .bind("ΣΑΖΑΒΙ")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(sazabi, "σαζαβι");
+
 
     let roman: String = sqlx::query_scalar("SELECT gunpla_norm($1)")
         .bind("ZAKU Ⅱ")
