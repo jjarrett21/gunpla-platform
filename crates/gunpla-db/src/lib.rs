@@ -128,6 +128,9 @@ pub struct KitPage {
     pub fuzzy: bool,
 }
 
+const TITLE_PREFIX_STRIPPED: &str =
+    "regexp_replace(regexp_replace(gunpla_norm(COALESCE(kits.name_en, '')), '^(hg|rg|mg|pg|eg|sd|mgsd|mgex|fm|re 100|hirm) ', ''), '^(1 )?[0-9]+ [0-9]+ ', '')";
+
 const STEP_COUNT_SQL: &str =
     // Viewer steps are grouped by seq (one seq can have several part rows).
     "(SELECT count(DISTINCT s.seq)::bigint FROM steps s WHERE s.kit_id = kits.id) AS step_count";
@@ -377,11 +380,16 @@ fn append_relevance_score(
         if let Some(first) = plan.norm_tokens.first() {
             builder.push(" + CASE WHEN (");
             builder.push(
-                "array_to_string((string_to_array(gunpla_norm(COALESCE(kits.name_en, '')), ' '))[1:3], ' ')",
+                "array_to_string((string_to_array(",
+            );
+            builder.push(TITLE_PREFIX_STRIPPED);
+            builder.push(", ' '))[1:3], ' ')",
             );
             builder.push(" LIKE '% ' || ");
             builder.push_bind(first.clone());
-            builder.push(" || '%' OR split_part(gunpla_norm(COALESCE(kits.name_en, '')), ' ', 1) = ");
+            builder.push(" || '%' OR split_part(");
+            builder.push(TITLE_PREFIX_STRIPPED);
+            builder.push(", ' ', 1) = ");
             builder.push_bind(first.clone());
             builder.push(") THEN 2 ELSE 0 END");
         }
@@ -405,6 +413,10 @@ fn append_order(
     fuzzy: bool,
 ) {
     if fuzzy {
+        if plan.sort == KitSort::Newest {
+            builder.push(" ORDER BY kits.manual_ready_at IS NOT NULL DESC, kits.release_date DESC NULLS LAST, kits.id DESC");
+            return;
+        }
         builder.push(" ORDER BY fuzzy_score DESC, kits.manual_ready_at IS NOT NULL DESC");
     } else {
         builder.push(" ORDER BY kits.manual_ready_at IS NOT NULL DESC");

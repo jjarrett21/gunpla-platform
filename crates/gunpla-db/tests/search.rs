@@ -577,6 +577,17 @@ async fn norm_handles_greek_roman_and_punctuation(pool: PgPool) -> sqlx::Result<
         .await?;
     assert_eq!(greek, "nu gundam ver ka");
 
+    let upper_nu: String = sqlx::query_scalar("SELECT gunpla_norm($1)")
+        .bind("Ν GUNDAM")
+        .fetch_one(&pool)
+        .await?;
+    let lower_nu: String = sqlx::query_scalar("SELECT gunpla_norm($1)")
+        .bind("ν gundam")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(upper_nu, lower_nu);
+
+
     let roman: String = sqlx::query_scalar("SELECT gunpla_norm($1)")
         .bind("ZAKU Ⅱ")
         .fetch_one(&pool)
@@ -676,5 +687,287 @@ async fn single_char_token_matches_word_start_after_normalisation(pool: PgPool) 
     let page = list_kits(&pool, &q).await.unwrap();
     let ids: Vec<i64> = page.items.iter().map(|k| k.id).collect();
     assert_eq!(ids, vec![1]);
+    Ok(())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn fuzzy_explicit_newest_sort(pool: PgPool) -> sqlx::Result<()> {
+    insert_gunpla(
+        &pool,
+        561,
+        "n/a",
+        Some("HG GUNDAM BARBATOS LUPI"),
+        "2024-01",
+        true,
+    )
+    .await;
+    insert_gunpla(
+        &pool,
+        562,
+        "n/a",
+        Some("HG GUNDAM BARBATOS LUPUS"),
+        "2024-06",
+        true,
+    )
+    .await;
+
+    let page = list_kits(
+        &pool,
+        &KitQuery {
+            q: Some("barbatos lupis".to_string()),
+            grade: None,
+            gunpla_only: true,
+            manual_only: true,
+            sort: Some(KitSort::Newest),
+            ids: None,
+            page: 1,
+            per_page: 100,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert!(page.fuzzy);
+    assert_eq!(page.items.first().map(|k| k.id), Some(562));
+
+    Ok(())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn prefix_bonus_strips_grade_and_scale(pool: PgPool) -> sqlx::Result<()> {
+    for (id, name_en) in [
+        (571_i64, "MG 1/100 WING GUNDAM ZERO EW"),
+        (572_i64, "OPTION PARTS WING GUNDAM ZERO"),
+    ] {
+        let kit = Kit {
+            id,
+            name: name_en.to_string(),
+            name_en: Some(name_en.to_string()),
+            product_code: format!("p{id}"),
+            brand: "MG".to_string(),
+            series: "s".to_string(),
+            grade: Some("MG".to_string()),
+            is_gunpla: true,
+            release_date: Some("2024-01".to_string()),
+            image_url: format!("https://example.com/{id}.jpg"),
+            pdf_url: None,
+            page_count: None,
+            crawled_at: Utc::now(),
+            manual_ready_at: None,
+            has_manual: false,
+            step_count: 0,
+        };
+        upsert_kit(&pool, &kit).await.unwrap();
+        sqlx::query("UPDATE kits SET manual_ready_at = now() WHERE id = $1")
+            .bind(id)
+            .execute(&pool)
+            .await?;
+    }
+
+    let page = list_kits(
+        &pool,
+        &KitQuery {
+            q: Some("MG 1/100 WING GUNDAM ZERO".to_string()),
+            grade: None,
+            gunpla_only: true,
+            manual_only: true,
+            sort: Some(KitSort::Relevance),
+            ids: None,
+            page: 1,
+            per_page: 100,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(page.items.first().map(|k| k.id), Some(571));
+    Ok(())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn fullwidth_hg_grade_filter_matches_hg(pool: PgPool) -> sqlx::Result<()> {
+    insert_gunpla(
+        &pool,
+        581,
+        "n/a",
+        Some("HG 1/144 GUNDAM AERIAL"),
+        "2024-01",
+        true,
+    )
+    .await;
+
+    let full = list_kits(
+        &pool,
+        &KitQuery {
+            q: Some("\u{ff28}\u{ff27}".to_string()),
+            grade: None,
+            gunpla_only: true,
+            manual_only: true,
+            sort: None,
+            ids: None,
+            page: 1,
+            per_page: 100,
+        },
+    )
+    .await
+    .unwrap();
+    let ascii = list_kits(
+        &pool,
+        &KitQuery {
+            q: Some("HG".to_string()),
+            grade: None,
+            gunpla_only: true,
+            manual_only: true,
+            sort: None,
+            ids: None,
+            page: 1,
+            per_page: 100,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(full.total, ascii.total);
+
+    Ok(())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn hirm_token_filters_grade(pool: PgPool) -> sqlx::Result<()> {
+    let kit = Kit {
+        id: 582,
+        name: "hirm kit".to_string(),
+        name_en: Some("HI-RESOLUTION MODEL CUSTOM KIT".to_string()),
+        product_code: "h582".to_string(),
+        brand: "HiRM".to_string(),
+        series: "s".to_string(),
+        grade: Some("HiRM".to_string()),
+        is_gunpla: true,
+        release_date: Some("2024-01".to_string()),
+        image_url: "https://example.com/582.jpg".to_string(),
+        pdf_url: None,
+        page_count: None,
+        crawled_at: Utc::now(),
+        manual_ready_at: None,
+        has_manual: false,
+        step_count: 0,
+    };
+    upsert_kit(&pool, &kit).await.unwrap();
+    sqlx::query("UPDATE kits SET manual_ready_at = now() WHERE id = 582")
+        .execute(&pool)
+        .await?;
+
+    let page = list_kits(
+        &pool,
+        &KitQuery {
+            q: Some("hirm custom".to_string()),
+            grade: None,
+            gunpla_only: true,
+            manual_only: true,
+            sort: None,
+            ids: None,
+            page: 1,
+            per_page: 100,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(page.items.iter().map(|k| k.id).collect::<Vec<_>>(), vec![582]);
+
+    Ok(())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn explicit_grade_param_overrides_query_grade_token(pool: PgPool) -> sqlx::Result<()> {
+    insert_gunpla(
+        &pool,
+        583,
+        "n/a",
+        Some("HG 1/144 GUNDAM AERIAL"),
+        "2024-01",
+        true,
+    )
+    .await;
+    insert_gunpla(
+        &pool,
+        584,
+        "n/a",
+        Some("MG 1/100 ZAKU II"),
+        "2024-01",
+        true,
+    )
+    .await;
+
+    let page = list_kits(
+        &pool,
+        &KitQuery {
+            q: Some("mg zaku".to_string()),
+            grade: Some("HG".to_string()),
+            gunpla_only: true,
+            manual_only: true,
+            sort: None,
+            ids: None,
+            page: 1,
+            per_page: 100,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(page.total, 0);
+
+    Ok(())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn greek_nu_title_normalizes_like_lowercase_nu(pool: PgPool) -> sqlx::Result<()> {
+    let kit = Kit {
+        id: 585,
+        name: "nu".to_string(),
+        name_en: Some("Ν GUNDAM".to_string()),
+        product_code: "nu585".to_string(),
+        brand: "MG".to_string(),
+        series: "s".to_string(),
+        grade: Some("MG".to_string()),
+        is_gunpla: true,
+        release_date: Some("2024-01".to_string()),
+        image_url: "https://example.com/585.jpg".to_string(),
+        pdf_url: None,
+        page_count: None,
+        crawled_at: Utc::now(),
+        manual_ready_at: None,
+        has_manual: false,
+        step_count: 0,
+    };
+    upsert_kit(&pool, &kit).await.unwrap();
+    sqlx::query("UPDATE kits SET manual_ready_at = now() WHERE id = 585")
+        .execute(&pool)
+        .await?;
+
+    let upper_norm: String = sqlx::query_scalar("SELECT gunpla_norm($1)")
+        .bind("Ν GUNDAM")
+        .fetch_one(&pool)
+        .await?;
+    let lower_norm: String = sqlx::query_scalar("SELECT gunpla_norm($1)")
+        .bind("ν gundam")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(upper_norm, lower_norm);
+
+    let page = list_kits(
+        &pool,
+        &KitQuery {
+            q: Some("nu gundam".to_string()),
+            grade: None,
+            gunpla_only: true,
+            manual_only: true,
+            sort: None,
+            ids: None,
+            page: 1,
+            per_page: 100,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(page.items.iter().map(|k| k.id).collect::<Vec<_>>(), vec![585]);
+
     Ok(())
 }

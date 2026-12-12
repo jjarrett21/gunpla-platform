@@ -1,5 +1,7 @@
 //! Query parsing for kit search (grade tokens and text tokens).
 
+use unicode_normalization::UnicodeNormalization;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedQuery {
     pub grade: Option<String>,
@@ -18,13 +20,18 @@ fn canonical_grade(token: &str) -> Option<&'static str> {
         "mgex" => Some("MGEX"),
         "fm" => Some("FM"),
         "re100" => Some("RE/100"),
+        "hirm" => Some("HiRM"),
         _ => None,
     }
 }
 
-/// Lowercase, split on non-alphanumerics, extract the first grade token.
+fn nfkc_lower(raw: &str) -> String {
+    raw.chars().nfkc().collect::<String>().to_lowercase()
+}
+
+/// NFKC + lowercase, split on non-alphanumerics, extract the first grade token.
 pub fn parse_query(raw: &str) -> ParsedQuery {
-    let lower = raw.to_lowercase();
+    let lower = nfkc_lower(raw);
     let parts: Vec<&str> = lower
         .split(|c: char| !c.is_alphanumeric())
         .filter(|s| !s.is_empty())
@@ -97,5 +104,19 @@ mod tests {
         let p = parse_query("re100 zaku");
         assert_eq!(p.grade.as_deref(), Some("RE/100"));
         assert_eq!(p.tokens, ["zaku"]);
+    }
+
+    #[test]
+    fn parse_fullwidth_hg_grade_only() {
+        let p = parse_query("\u{ff28}\u{ff27}");
+        assert_eq!(p.grade.as_deref(), Some("HG"));
+        assert!(p.tokens.is_empty());
+    }
+
+    #[test]
+    fn parse_hirm_token() {
+        let p = parse_query("hirm wing");
+        assert_eq!(p.grade.as_deref(), Some("HiRM"));
+        assert_eq!(p.tokens, ["wing"]);
     }
 }
