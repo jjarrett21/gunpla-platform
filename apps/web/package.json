@@ -9,7 +9,8 @@
     "start": "next start",
     "lint": "next lint --max-warnings 0",
     "check-types": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "e2e": "playwright test"
   },
   "dependencies": {
     "@repo/ui": "*",
@@ -25,6 +26,7 @@
     "@types/node": "^22.15.3",
     "@types/react": "19.1.0",
     "@types/react-dom": "19.1.1",
+    "@playwright/test": "^1.51.1",
     "autoprefixer": "^10.4.21",
     "eslint": "^9.28.0",
     "postcss": "^8.4.31",
