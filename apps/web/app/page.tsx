@@ -5,10 +5,11 @@ import { CATALOG_URL_KEY } from "../lib/kitPage";
 import { useRouter, useSearchParams } from "next/navigation";
 import { searchKits, type Kit } from "../lib/api";
 import {
+  clearUrlWriteQueues,
   draftForProgrammaticQ,
   emptyStateRecovery,
   enqueueUrlWrite,
-  mergeFilterPatch,
+  mergeFilterPatchOntoIntended,
   reactToUrlChange,
   removeFirstGradeTokenFromQuery,
 } from "../lib/homeState";
@@ -18,6 +19,7 @@ import {
   writeSearchState,
   type SearchState,
 } from "../lib/search";
+import { sanitizeSearchParam } from "../lib/searchParam";
 import { ContinueShelf } from "./components/ContinueShelf";
 import { EmptyState } from "./components/EmptyState";
 import { GradeChips } from "./components/GradeChips";
@@ -31,6 +33,9 @@ function HomeContent() {
   const stateKey = writeSearchState(urlState);
 
   const [inputQ, setInputQ] = useState(urlState.q);
+  const handleInputQChange = useCallback((value: string) => {
+    setInputQ(sanitizeSearchParam(value));
+  }, []);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const requestIdRef = useRef(0);
   const pendingWritesRef = useRef<string[]>([]);
@@ -49,6 +54,7 @@ function HomeContent() {
 
   const urlStateRef = useRef(urlState);
   urlStateRef.current = urlState;
+  const intendedStateRef = useRef(urlState);
   const inputQRef = useRef(inputQ);
   inputQRef.current = inputQ;
 
@@ -61,7 +67,12 @@ function HomeContent() {
 
   const writeUrl = useCallback(
     (next: SearchState) => {
-      const serialized = writeSearchState(next);
+      const sanitized: SearchState = {
+        ...next,
+        q: sanitizeSearchParam(next.q),
+      };
+      intendedStateRef.current = sanitized;
+      const serialized = writeSearchState(sanitized);
       pendingWritesRef.current = enqueueUrlWrite(
         pendingWritesRef.current,
         serialized,
@@ -75,6 +86,7 @@ function HomeContent() {
 
   useEffect(() => {
     setInputQ((draft) => {
+      const pendingBefore = pendingWritesRef.current.length;
       const effect = reactToUrlChange(
         stateKey,
         urlState.q,
@@ -83,13 +95,40 @@ function HomeContent() {
         supersededWritesRef.current,
       );
       pendingWritesRef.current = effect.state.pendingWrites;
+      if (effect.state.pendingWrites.length < pendingBefore) {
+        intendedStateRef.current = urlState;
+      }
       supersededWritesRef.current = effect.state.supersededWrites;
       if (effect.cancelDebounce) {
         cancelDebounce();
+        intendedStateRef.current = {
+          q: effect.state.draftQ,
+          grade: urlState.grade,
+          manual: urlState.manual,
+        };
       }
       return effect.state.draftQ;
     });
   }, [stateKey, urlState.q, cancelDebounce]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const cleared = clearUrlWriteQueues();
+      pendingWritesRef.current = cleared.pendingWrites;
+      supersededWritesRef.current = cleared.supersededWrites;
+      cancelDebounce();
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [cancelDebounce]);
+
+  // Clamp over-limit query strings in the URL bar to match the API.
+  useEffect(() => {
+    const rawQ = searchParams.get("q") ?? "";
+    if (sanitizeSearchParam(rawQ) !== rawQ) {
+      writeUrl({ ...urlState, q: sanitizeSearchParam(rawQ) });
+    }
+  }, [searchParams, urlState, writeUrl]);
 
   // Remember the catalog view so the kit page's "Back to catalog" returns to it.
   useEffect(() => {
@@ -113,7 +152,11 @@ function HomeContent() {
     (patch: Partial<SearchState>) => {
       cancelDebounce();
       writeUrl(
-        mergeFilterPatch(urlStateRef.current, inputQRef.current, patch),
+        mergeFilterPatchOntoIntended(
+          intendedStateRef.current,
+          inputQRef.current,
+          patch,
+        ),
       );
     },
     [cancelDebounce, writeUrl],
@@ -127,7 +170,7 @@ function HomeContent() {
       clearTimeout(debounceRef.current);
     }
     debounceRef.current = setTimeout(() => {
-      writeUrl({ ...urlStateRef.current, q: inputQ });
+      writeUrl({ ...urlStateRef.current, q: sanitizeSearchParam(inputQ) });
     }, 200);
     return () => {
       if (debounceRef.current !== null) {
@@ -243,7 +286,7 @@ function HomeContent() {
         <div className="mb-4">
           <SearchBox
             value={inputQ}
-            onChange={setInputQ}
+            onChange={handleInputQChange}
             onEnter={flushSearch}
             onClear={clearSearch}
           />

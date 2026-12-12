@@ -1,9 +1,5 @@
 import { GRADES, type SearchState } from "./search";
-
-// API rejects params over 200 code points or containing NUL.
-const MAX_PARAM = 200;
-const clean = (v: string) =>
-  Array.from(v.replace(/\0/g, "")).slice(0, MAX_PARAM).join("");
+import { sanitizeSearchParam } from "./searchParam";
 
 export const apiBase = () =>
   process.env.API_URL ||
@@ -101,7 +97,7 @@ export async function searchKits(
   signal?: AbortSignal,
 ): Promise<KitList> {
   const params = new URLSearchParams();
-  const q = clean(s.q);
+  const q = sanitizeSearchParam(s.q);
   if (q !== "") {
     params.set("q", q);
   }

@@ -11,6 +11,22 @@ export type UrlDraftSyncEffect = {
   cancelDebounce: boolean;
 };
 
+export function clearUrlWriteQueues(): Pick<
+  UrlDraftSyncState,
+  "pendingWrites" | "supersededWrites"
+> {
+  return { pendingWrites: [], supersededWrites: [] };
+}
+
+/** Merge against the latest intended committed search state (not necessarily the URL yet). */
+export function mergeFilterPatchOntoIntended(
+  intended: SearchState,
+  draftQ: string,
+  patch: Partial<SearchState>,
+): SearchState {
+  return { ...intended, q: draftQ, ...patch };
+}
+
 /** Record a serialized URL write (FIFO acknowledgements). */
 export function enqueueUrlWrite(
   pendingWrites: string[],
@@ -39,7 +55,7 @@ export function reactToUrlChange(
       state: {
         draftQ,
         pendingWrites: pendingWrites.slice(pendingIndex + 1),
-        supersededWrites: [...supersededWrites, ...droppedBefore],
+        supersededWrites: droppedBefore,
       },
       cancelDebounce: false,
     };
@@ -91,7 +107,17 @@ const GRADE_CANONICAL: Record<string, string> = {
   mgex: "MGEX",
   fm: "FM",
   re100: "RE/100",
+  hirm: "HiRM",
 };
+
+
+function nfkcLower(raw: string): string {
+  return raw.normalize("NFKC").toLowerCase();
+}
+
+function splitQueryParts(lower: string): string[] {
+  return lower.split(/[^\p{L}\p{N}]+/u).filter((part) => part.length > 0);
+}
 
 export type ParsedQueryText = {
   grade: string | null;
@@ -100,10 +126,8 @@ export type ParsedQueryText = {
 
 /** Mirrors server `parse_query` grade-token rules (first grade token only). */
 export function parseQueryGradeTokens(raw: string): ParsedQueryText {
-  const lower = raw.toLowerCase();
-  const parts = lower
-    .split(/[^a-z0-9]+/i)
-    .filter((s) => s.length > 0);
+  const lower = nfkcLower(raw);
+  const parts = splitQueryParts(lower);
 
   let grade: string | null = null;
   const tokens: string[] = [];
@@ -130,8 +154,9 @@ export function parseQueryGradeTokens(raw: string): ParsedQueryText {
 
 /** Remove the first parsed grade token from the raw query string. */
 export function removeFirstGradeTokenFromQuery(raw: string): string {
-  const lower = raw.toLowerCase();
-  const partRegex = /[a-z0-9]+/gi;
+  const normalized = raw.normalize("NFKC");
+  const lower = normalized.toLowerCase();
+  const partRegex = /[\p{L}\p{N}]+/giu;
   let grade: string | null = null;
   let match: RegExpExecArray | null;
   const toRemove: { start: number; end: number }[] = [];
@@ -169,7 +194,9 @@ export function removeFirstGradeTokenFromQuery(raw: string): string {
     return raw;
   }
   const { start, end } = toRemove[0]!;
-  const next = (raw.slice(0, start) + raw.slice(end)).replace(/\s+/g, " ").trim();
+  const next = (normalized.slice(0, start) + normalized.slice(end))
+    .replace(/\s+/g, " ")
+    .trim();
   return next;
 }
 

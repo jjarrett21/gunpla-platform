@@ -1,3 +1,5 @@
+import { sanitizeSearchParam } from "./searchParam";
+
 export interface SearchState {
   q: string;
   grade: string | null;
@@ -19,7 +21,7 @@ export const GRADES = [
 const gradeSet = new Set<string>(GRADES);
 
 export function readSearchState(params: URLSearchParams): SearchState {
-  const q = params.get("q") ?? "";
+  const q = sanitizeSearchParam(params.get("q") ?? "");
   const gradeRaw = params.get("grade");
   const grade =
     gradeRaw !== null && gradeSet.has(gradeRaw) ? gradeRaw : null;
@@ -30,8 +32,9 @@ export function readSearchState(params: URLSearchParams): SearchState {
 
 export function writeSearchState(s: SearchState): string {
   const params = new URLSearchParams();
-  if (s.q !== "") {
-    params.set("q", s.q);
+  const q = sanitizeSearchParam(s.q);
+  if (q !== "") {
+    params.set("q", q);
   }
   if (s.grade !== null) {
     params.set("grade", s.grade);

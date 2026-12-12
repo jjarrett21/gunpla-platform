@@ -4,6 +4,8 @@ import {
   emptyStateRecovery,
   enqueueUrlWrite,
   mergeFilterPatch,
+  mergeFilterPatchOntoIntended,
+  clearUrlWriteQueues,
   parseQueryGradeTokens,
   reactToUrlChange,
   removeFirstGradeTokenFromQuery,
@@ -122,7 +124,7 @@ describe("reactToUrlChange — filter-only write, search, then wordmark", () => 
     const kWingHg = key({ q: "wing", grade: "HG", manual: true });
     const kEmpty = key({ q: "", grade: null, manual: true });
 
-    let pending = enqueueUrlWrite([], kHg);
+    const pending = enqueueUrlWrite([], kHg);
     const ackHg = reactToUrlChange(kHg, "", "wing", pending, []);
     expect(ackHg.state.draftQ).toBe("wing");
 
@@ -215,5 +217,105 @@ describe("emptyStateRecovery", () => {
     });
     expect(r.showSearchAllGrades).toBe(true);
     expect(r.showClearFilters).toBe(false);
+  });
+});
+
+describe("reactToUrlChange — superseded keys reset on acknowledgement", () => {
+  it("does not retain older superseded writes after a later pending ack", () => {
+    const kHg = key({ q: "wing zero", grade: "HG", manual: true });
+    const kRg = key({ q: "wing zero", grade: "RG", manual: true });
+    const ackRg = reactToUrlChange(
+      kRg,
+      "wing zero",
+      "wing zero",
+      [kHg, kRg],
+      ["stale"],
+    );
+    expect(ackRg.state.supersededWrites).toEqual([kHg]);
+    expect(ackRg.state.supersededWrites).not.toContain("stale");
+  });
+});
+
+describe("reactToUrlChange — Back after skipped grade write", () => {
+  it("syncs draft on history traversal after queues are cleared", () => {
+    const kHg = key({ q: "wing zero", grade: "HG", manual: true });
+    const kRg = key({ q: "wing zero", grade: "RG", manual: true });
+    const kAerial = key({ q: "aerial", grade: null, manual: true });
+    const kBack = key({ q: "aerial", grade: "HG", manual: true });
+
+    const ackRg = reactToUrlChange(kRg, "wing zero", "aerial", [kHg, kRg], []);
+    expect(ackRg.state.supersededWrites).toEqual([kHg]);
+
+    const pending = enqueueUrlWrite(ackRg.state.pendingWrites, kAerial);
+    const ackAerial = reactToUrlChange(
+      kAerial,
+      "aerial",
+      "aerial",
+      pending,
+      ackRg.state.supersededWrites,
+    );
+    expect(ackAerial.state.supersededWrites).toEqual([]);
+
+    const cleared = clearUrlWriteQueues();
+    const back = reactToUrlChange(
+      kBack,
+      "aerial",
+      "aerial",
+      cleared.pendingWrites,
+      cleared.supersededWrites,
+    );
+    expect(back.state.draftQ).toBe("aerial");
+    expect(back.cancelDebounce).toBe(true);
+    expect(back.state.pendingWrites).toEqual([]);
+  });
+
+  it("clears superseded immediately when Back follows a skipped acknowledgement", () => {
+    const kHg = key({ q: "wing zero", grade: "HG", manual: true });
+    const kRg = key({ q: "wing zero", grade: "RG", manual: true });
+    const ackRg = reactToUrlChange(kRg, "wing zero", "wing zero", [kHg, kRg], []);
+    expect(ackRg.state.supersededWrites).toEqual([kHg]);
+
+    const cleared = clearUrlWriteQueues();
+    const immediateBack = reactToUrlChange(
+      key({ q: "aerial", grade: "HG", manual: true }),
+      "aerial",
+      "wing zero",
+      cleared.pendingWrites,
+      cleared.supersededWrites,
+    );
+    expect(immediateBack.cancelDebounce).toBe(true);
+    expect(immediateBack.state.draftQ).toBe("aerial");
+  });
+});
+
+describe("mergeFilterPatchOntoIntended — rapid filter edits", () => {
+  it("keeps HG when manual toggles off before the grade navigation lands", () => {
+    let intended = { q: "", grade: null as string | null, manual: true };
+    intended = mergeFilterPatchOntoIntended(intended, "", { grade: "HG" });
+    intended = mergeFilterPatchOntoIntended(intended, "", { manual: false });
+    expect(intended).toEqual({ q: "", grade: "HG", manual: false });
+  });
+
+  it("keeps manual off when HG is selected while manual navigation is pending", () => {
+    let intended = { q: "", grade: null as string | null, manual: false };
+    intended = mergeFilterPatchOntoIntended(intended, "", { manual: false });
+    intended = mergeFilterPatchOntoIntended(intended, "", { grade: "HG" });
+    expect(intended).toEqual({ q: "", grade: "HG", manual: false });
+  });
+});
+
+describe("parseQueryGradeTokens — Unicode and HiRM", () => {
+  it("treats full-width HG like HG for grade-only search", () => {
+    expect(parseQueryGradeTokens("ＨＧ")).toEqual({
+      grade: "HG",
+      tokens: [],
+    });
+  });
+
+  it("maps hirm to HiRM", () => {
+    expect(parseQueryGradeTokens("hirm custom")).toEqual({
+      grade: "HiRM",
+      tokens: ["custom"],
+    });
   });
 });
