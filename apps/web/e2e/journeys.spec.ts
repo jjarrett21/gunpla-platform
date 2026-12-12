@@ -120,6 +120,10 @@ function searchInput(page: Page) {
   return page.getByRole("searchbox", { name: "Search kits" });
 }
 
+function buildStepCounter(page: Page) {
+  return page.locator("span.tabular-nums.text-sm");
+}
+
 function committedQuery(page: Page): string {
   return new URL(page.url()).searchParams.get("q") ?? "";
 }
@@ -260,7 +264,7 @@ test.describe("UX journeys", () => {
 
     await page.getByRole("link", { name: "Start building" }).click();
     await expect(page).toHaveURL(/\/build/);
-    await expect(page.getByText(/\b1\s*\/\s*\d+/)).toBeVisible();
+    await expect(buildStepCounter(page)).toHaveText(/^1\s*\/\s*\d+$/);
     await artifact(page, testInfo, "04", "build-step-1");
   });
 
@@ -399,7 +403,7 @@ test.describe("UX journeys", () => {
     const kitId = idMatch![1];
 
     await page.goto(`/kits/${kitId}/build?step=5`);
-    await expect(page.getByText(/\b5\s*\/\s*\d+/)).toBeVisible({
+    await expect(buildStepCounter(page)).toHaveText(/^5\s*\/\s*\d+$/, {
       timeout: 15_000,
     });
     await artifact(page, testInfo, "02", "build-step-5");
@@ -426,7 +430,11 @@ test.describe("UX journeys", () => {
         );
       })
       .toBe(true);
+    await expect(buildStepCounter(page)).toHaveText(/^5\s*\/\s*\d+$/, {
+      timeout: 15_000,
+    });
     await artifact(page, testInfo, "04", "resumed-build");
+    await artifact(page, testInfo, "05", "build-step-5-after-continue");
   });
 
   test("06 empty — no results", async ({ page }, testInfo) => {
@@ -474,5 +482,104 @@ test.describe("UX journeys", () => {
     const typingShotError = await typingShot;
     if (typingShotError) throw typingShotError;
     await artifact(page, testInfo, "02", "debounced-results");
+  });
+
+  test("08 stale kits response — final cards persist", async ({
+    page,
+  }, testInfo) => {
+    skipIfWrongProject(testInfo, 8);
+
+    await openHomeForSearch(page);
+  let releaseIntermediate: (() => void) | null = null;
+    await page.route("**/api/v1/kits?*", async (route) => {
+      const q = new URL(route.request().url()).searchParams.get("q") ?? "";
+      if (q === "wing zer") {
+        await new Promise<void>((resolve) => {
+          releaseIntermediate = resolve;
+        });
+      }
+      const response = await route.fetch();
+      await route.fulfill({ response });
+    });
+
+    const search = searchInput(page);
+    await search.fill("wing zer");
+    await expect.poll(() => committedQuery(page)).toBe("wing zer");
+    await page.waitForTimeout(250);
+    const finalPromise = waitForResultsMarker(page, "wing zero", "ready");
+    await search.fill("wing zero");
+    const finalSnap = await finalPromise;
+
+    expect(releaseIntermediate).not.toBeNull();
+    releaseIntermediate!();
+    await page.waitForTimeout(300);
+
+    const afterStale = await readResultsSnapshot(page);
+    expect(afterStale.for).toBe("wing zero");
+    expect(afterStale.state).toBe("ready");
+    expect(afterStale.cards[0]?.title ?? "").toMatch(/wing/i);
+    expect(afterStale.cards[0]?.title).toBe(finalSnap.cards[0]?.title);
+  });
+
+  test("09 rapid filters — HG then manual off under slow fetches", async ({
+    page,
+  }, testInfo) => {
+    skipIfWrongProject(testInfo, 9);
+
+    await page.route("**/api/v1/kits?*", async (route) => {
+      await new Promise((r) => setTimeout(r, 250));
+      await route.continue();
+    });
+
+    await page.goto("/");
+    await page.getByRole("button", { name: "HG" }).click();
+    await page.getByRole("button", { name: "Manual ready" }).click();
+
+    await expect
+      .poll(() => {
+        const u = new URL(page.url());
+        return [u.searchParams.get("grade"), u.searchParams.get("manual")].join(
+          ",",
+        );
+      })
+      .toBe("HG,0");
+
+    await expect(page.getByRole("button", { name: "HG" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(page.getByRole("button", { name: "Manual ready" })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+  });
+
+  test("09 rapid filters — manual off then HG under slow fetches", async ({
+    page,
+  }, testInfo) => {
+    skipIfWrongProject(testInfo, 9);
+
+    await page.route("**/api/v1/kits?*", async (route) => {
+      await new Promise((r) => setTimeout(r, 250));
+      await route.continue();
+    });
+
+    await page.goto("/");
+    await page.getByRole("button", { name: "Manual ready" }).click();
+    await page.getByRole("button", { name: "HG" }).click();
+
+    await expect
+      .poll(() => {
+        const u = new URL(page.url());
+        return [u.searchParams.get("grade"), u.searchParams.get("manual")].join(
+          ",",
+        );
+      })
+      .toBe("HG,0");
+
+    await expect(page.getByRole("button", { name: "HG" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
   });
 });
