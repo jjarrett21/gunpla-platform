@@ -37,7 +37,10 @@ export function KitCard({ kit }: { kit: Kit }) {
           />
         ) : null}
         {kit.grade ? (
-          <span className="absolute left-2 top-2 rounded-md bg-black/70 px-2 py-0.5 text-xs font-semibold text-white">
+          <span
+            data-grade-badge
+            className="absolute left-2 top-2 rounded-md bg-black/70 px-2 py-0.5 text-xs font-semibold text-white"
+          >
             {kit.grade}
           </span>
         ) : null}
