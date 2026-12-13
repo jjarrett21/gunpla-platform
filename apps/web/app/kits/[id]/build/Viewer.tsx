@@ -139,6 +139,10 @@ export function Viewer({
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        // A held Escape that just closed the guide must not go on to leave the viewer.
+        if (event.repeat) {
+          return;
+        }
         if (keyOpen) {
           closeKey();
           return;

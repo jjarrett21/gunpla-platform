@@ -617,6 +617,27 @@ test.describe("UX journeys", () => {
     await expect(buildStepCounter(page)).toHaveText(/^3\s*\//);
     await expect(open).toBeFocused();
 
+    // Holding Escape closes the guide but doesn't then leave the viewer on auto-repeat.
+    await open.click();
+    await expect(dialog).toBeVisible();
+    await page.keyboard.down("Escape");
+    await page.keyboard.down("Escape");
+    await page.keyboard.down("Escape");
+    await page.keyboard.up("Escape");
+    await expect(dialog).toBeHidden();
+    await page.waitForTimeout(500); // let any navigation from a repeated Escape land
+    await expect(page).toHaveURL(/\/build/);
+
+    // Tab and Shift+Tab stay inside the open guide.
+    await open.click();
+    const focusInDialog = () =>
+      page.evaluate(() => Boolean(document.activeElement?.closest('[role="dialog"]')));
+    for (const key of ["Tab", "Tab", "Tab", "Shift+Tab", "Shift+Tab", "Shift+Tab"]) {
+      await page.keyboard.press(key);
+      expect(await focusInDialog(), `focus after ${key}`).toBe(true);
+    }
+    await dialog.getByRole("button", { name: "Close guide" }).click();
+
     // Backdrop tap and ✕ also close it.
     await open.click();
     await page.mouse.click(5, 5);

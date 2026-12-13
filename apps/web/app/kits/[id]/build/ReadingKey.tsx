@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
 import { KEY_SYMBOLS, PART_CODES, PLASTICS, WARNINGS } from "../../../../lib/readingKey";
 
 const stroke = { fill: "none", stroke: "currentColor", strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round" } as const;
@@ -90,6 +90,23 @@ const ICONS: Record<string, ReactNode> = {
 
 export function ReadingKey({ onClose }: { onClose: () => void }) {
   const closeRef = useRef<HTMLButtonElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+
+  // Keep Tab and Shift+Tab cycling between the dialog's two stops (close button, scrollable body).
+  const trapTab = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "Tab") return;
+    const first = closeRef.current;
+    const last = bodyRef.current;
+    if (!first || !last) return;
+    const active = document.activeElement;
+    if (event.shiftKey && (active === first || !last.parentElement?.contains(active))) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && active === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
 
   useEffect(() => {
     closeRef.current?.focus();
@@ -106,6 +123,7 @@ export function ReadingKey({ onClose }: { onClose: () => void }) {
         role="dialog"
         aria-modal="true"
         aria-labelledby="reading-key-title"
+        onKeyDown={trapTab}
         className="flex max-h-[85dvh] w-full flex-col rounded-t-2xl bg-white text-gray-900 shadow-xl sm:max-w-lg sm:rounded-2xl"
       >
         <div className="flex shrink-0 items-center justify-between border-b border-gray-200 px-4 py-3">
@@ -122,7 +140,12 @@ export function ReadingKey({ onClose }: { onClose: () => void }) {
             ✕
           </button>
         </div>
-        <div className="overflow-y-auto overscroll-contain px-4 pb-6 pt-2">
+        <div
+          ref={bodyRef}
+          tabIndex={0}
+          aria-label="Guide contents"
+          className="overflow-y-auto overscroll-contain px-4 pb-6 pt-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-600"
+        >
           <section>
             <h3 className="mt-3 mb-2 text-sm font-semibold uppercase tracking-wide text-gray-500">Part codes</h3>
             <dl className="space-y-2">
