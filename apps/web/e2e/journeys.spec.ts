@@ -1,5 +1,7 @@
 import { expect, test, type Locator, type Page, type TestInfo } from "@playwright/test";
 
+const PUBLISHED_KIT_ID = process.env.E2E_BUILD_KIT ?? "642";
+
 type CardSnapshot = { title: string; grade: string | null; href: string };
 
 type ResultsSnapshot = {
@@ -581,5 +583,67 @@ test.describe("UX journeys", () => {
       "aria-pressed",
       "true",
     );
+  });
+  test("10 reading key — open, read, close without losing the step", async ({ page }, testInfo) => {
+    skipIfWrongProject(testInfo, 10);
+    skipIfNoPublishedBuild("Requires a published step-by-step build");
+    await page.goto(`/kits/${PUBLISHED_KIT_ID}/build?step=3`);
+    await expect(buildStepCounter(page)).toHaveText(/^3\s*\/\s*\d+$/);
+
+    const open = page.getByRole("button", { name: "How to read this" });
+    await open.click();
+    const dialog = page.getByRole("dialog", { name: "How to read this" });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole("heading", { name: "Part codes" })).toBeVisible();
+    await expect(dialog.getByText("Watch which way it faces")).toBeVisible();
+    await expect(dialog.getByText("向きに注意して取り付ける")).toBeVisible();
+    await artifact(page, testInfo, "01", "reading-key-open");
+
+    // Arrow keys and taps inside the guide don't change the step.
+    await page.keyboard.press("ArrowRight");
+    await dialog.getByText("Watch which way it faces").click();
+    await expect(buildStepCounter(page)).toHaveText(/^3\s*\//);
+
+    // The last item scrolls into view on a small phone.
+    await page.setViewportSize({ width: 320, height: 568 });
+    const last = dialog.getByText("ABS parts can crack if painted; painting them isn't recommended.");
+    await last.scrollIntoViewIfNeeded();
+    await expect(last).toBeInViewport();
+
+    // Escape closes only the guide; still in the viewer on step 3, focus back on "?".
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expect(page).toHaveURL(/\/build/);
+    await expect(buildStepCounter(page)).toHaveText(/^3\s*\//);
+    await expect(open).toBeFocused();
+
+    // Holding Escape closes the guide but doesn't then leave the viewer on auto-repeat.
+    await open.click();
+    await expect(dialog).toBeVisible();
+    await page.keyboard.down("Escape");
+    await page.keyboard.down("Escape");
+    await page.keyboard.down("Escape");
+    await page.keyboard.up("Escape");
+    await expect(dialog).toBeHidden();
+    await page.waitForTimeout(500); // let any navigation from a repeated Escape land
+    await expect(page).toHaveURL(/\/build/);
+
+    // Tab and Shift+Tab stay inside the open guide.
+    await open.click();
+    const focusInDialog = () =>
+      page.evaluate(() => Boolean(document.activeElement?.closest('[role="dialog"]')));
+    for (const key of ["Tab", "Tab", "Tab", "Shift+Tab", "Shift+Tab", "Shift+Tab"]) {
+      await page.keyboard.press(key);
+      expect(await focusInDialog(), `focus after ${key}`).toBe(true);
+    }
+    await dialog.getByRole("button", { name: "Close guide" }).click();
+
+    // Backdrop tap and ✕ also close it.
+    await open.click();
+    await page.mouse.click(5, 5);
+    await expect(dialog).toBeHidden();
+    await open.click();
+    await dialog.getByRole("button", { name: "Close guide" }).click();
+    await expect(dialog).toBeHidden();
   });
 });
