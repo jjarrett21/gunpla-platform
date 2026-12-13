@@ -14,6 +14,7 @@ import type { Build } from "../../../../lib/api";
 import { displayTitle } from "../../../../lib/api";
 import { saveProgress } from "../../../../lib/progress";
 import { preloadTargets, swipeDirection, tapZone } from "../../../../lib/viewer";
+import { ReadingKey } from "./ReadingKey";
 
 function isInteractiveTarget(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) {
@@ -35,12 +36,14 @@ export function Viewer({
   const [selectedStep, setStep] = useState(initialStep);
   const step = Math.min(selectedStep, total);
   const [pageOpen, setPageOpen] = useState(false);
+  const [keyOpen, setKeyOpen] = useState(false);
   const [failedImageUrl, setFailedImageUrl] = useState<string>();
   const [imgKey, setImgKey] = useState(0);
   const swipeStart = useRef<{ x: number; y: number } | null>(null);
   const swipePointerId = useRef<number | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const wholePageBtnRef = useRef<HTMLButtonElement>(null);
+  const keyBtnRef = useRef<HTMLButtonElement>(null);
   const overlayRef = useRef<HTMLButtonElement>(null);
   const overlayActiveRef = useRef(false);
 
@@ -87,6 +90,13 @@ export function Viewer({
     }
   }, [applyStep, step, total]);
 
+  const closeKey = useCallback(() => {
+    setKeyOpen(false);
+    requestAnimationFrame(() => {
+      keyBtnRef.current?.focus();
+    });
+  }, []);
+
   const closeWholePage = useCallback(() => {
     setPageOpen(false);
     requestAnimationFrame(() => {
@@ -110,19 +120,29 @@ export function Viewer({
   const page = current
     ? build.pages[String(current.page_no)]
     : undefined;
-  const overlayActive = pageOpen && Boolean(page);
+  const pageOverlayActive = pageOpen && Boolean(page);
+  const overlayActive = pageOverlayActive || keyOpen;
   overlayActiveRef.current = overlayActive;
 
   useEffect(() => {
     if (overlayActive) {
       cancelPendingGesture();
-      overlayRef.current?.focus();
     }
   }, [overlayActive, cancelPendingGesture]);
 
   useEffect(() => {
+    if (pageOverlayActive) {
+      overlayRef.current?.focus();
+    }
+  }, [pageOverlayActive]);
+
+  useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        if (keyOpen) {
+          closeKey();
+          return;
+        }
         router.push(`/kits/${kitId}`);
         return;
       }
@@ -140,7 +160,7 @@ export function Viewer({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [goNext, goPrev, kitId, overlayActive, router]);
+  }, [closeKey, goNext, goPrev, keyOpen, kitId, overlayActive, router]);
 
   const clearSwipe = () => {
     swipeStart.current = null;
@@ -241,6 +261,19 @@ export function Viewer({
             ✕
           </Link>
           <div className="min-w-0 flex-1 truncate font-medium">{title}</div>
+          <button
+            ref={keyBtnRef}
+            type="button"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-lg font-semibold hover:bg-white/10"
+            aria-label="How to read this"
+            data-viewer-control
+            onClick={() => {
+              cancelPendingGesture();
+              setKeyOpen(true);
+            }}
+          >
+            ?
+          </button>
           <span className="shrink-0 tabular-nums text-sm text-white/80">
             {step} / {total}
           </span>
@@ -327,7 +360,9 @@ export function Viewer({
         </footer>
       </div>
 
-      {overlayActive && page && current && (
+      {keyOpen && <ReadingKey onClose={closeKey} />}
+
+      {pageOverlayActive && page && current && (
         <button
           ref={overlayRef}
           type="button"
