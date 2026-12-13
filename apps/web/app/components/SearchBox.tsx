@@ -23,7 +23,7 @@ export function SearchBox({ value, onChange, onEnter, onClear }: SearchBoxProps)
           }
         }}
         placeholder="Search kits…"
-        className="w-full min-h-11 rounded-lg border border-gray-300 bg-white py-2.5 pl-4 pr-11 text-base text-gray-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-600 focus-visible:ring-offset-2"
+        className="w-full min-h-11 rounded-lg border border-gray-300 bg-white py-2.5 pl-4 pr-11 text-base text-gray-900 [&::-webkit-search-cancel-button]:appearance-none focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-600 focus-visible:ring-offset-2"
       />
       {value !== "" && (
         <button
