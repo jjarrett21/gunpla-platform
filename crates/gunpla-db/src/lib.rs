@@ -1,5 +1,9 @@
+mod search;
+
 use anyhow::Context;
 use chrono::{DateTime, Utc};
+use search::escape_like;
+pub use search::{parse_query, ParsedQuery};
 use serde::ser::SerializeStruct;
 use serde::Serialize;
 use sqlx::{PgPool, Postgres, QueryBuilder};
@@ -21,6 +25,8 @@ pub struct Kit {
     pub page_count: Option<i64>,
     pub crawled_at: DateTime<Utc>,
     pub manual_ready_at: Option<DateTime<Utc>>,
+    #[sqlx(default)]
+    pub step_count: i64,
     #[sqlx(skip)]
     pub has_manual: bool,
 }
@@ -30,7 +36,7 @@ impl Serialize for Kit {
     where
         S: serde::Serializer,
     {
-        let mut st = serializer.serialize_struct("Kit", 14)?;
+        let mut st = serializer.serialize_struct("Kit", 15)?;
         st.serialize_field("id", &self.id)?;
         st.serialize_field("name", &self.name)?;
         st.serialize_field("name_en", &self.name_en)?;
@@ -44,6 +50,7 @@ impl Serialize for Kit {
         st.serialize_field("pdf_url", &self.pdf_url)?;
         st.serialize_field("page_count", &self.page_count)?;
         st.serialize_field("crawled_at", &self.crawled_at)?;
+        st.serialize_field("step_count", &self.step_count)?;
         st.serialize_field("has_manual", &self.manual_ready_at.is_some())?;
         st.end()
     }
@@ -96,14 +103,37 @@ pub struct PageImage {
     pub object_key: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KitSort {
+    Relevance,
+    Newest,
+}
+
 #[derive(Debug, Clone)]
 pub struct KitQuery {
     pub q: Option<String>,
     pub grade: Option<String>,
     pub gunpla_only: bool,
+    pub manual_only: bool,
+    pub sort: Option<KitSort>,
+    pub ids: Option<Vec<i64>>,
     pub page: i64,
     pub per_page: i64,
 }
+
+#[derive(Debug, Clone)]
+pub struct KitPage {
+    pub items: Vec<Kit>,
+    pub total: i64,
+    pub fuzzy: bool,
+}
+
+const TITLE_PREFIX_STRIPPED: &str =
+    "regexp_replace(regexp_replace(gunpla_norm(COALESCE(kits.name_en, '')), '^(hg|rg|mg|pg|eg|sd|mgsd|mgex|fm|re 100|re100|hirm) ', ''), '^1 [0-9]+ ', '')";
+
+const STEP_COUNT_SQL: &str =
+    // Viewer steps are grouped by seq (one seq can have several part rows).
+    "(SELECT count(DISTINCT s.seq)::bigint FROM steps s WHERE s.kit_id = kits.id) AS step_count";
 
 pub async fn connect(url: &str) -> anyhow::Result<PgPool> {
     let pool = PgPool::connect(url).await?;
@@ -165,7 +195,8 @@ pub async fn kit_exists(pool: &PgPool, id: i64) -> anyhow::Result<bool> {
 }
 
 pub async fn get_kit(pool: &PgPool, id: i64) -> anyhow::Result<Option<Kit>> {
-    let kit = sqlx::query_as::<_, Kit>("SELECT * FROM kits WHERE id = $1")
+    let sql = format!("SELECT kits.*, {STEP_COUNT_SQL} FROM kits WHERE id = $1");
+    let kit = sqlx::query_as::<_, Kit>(&sql)
         .bind(id)
         .fetch_optional(pool)
         .await?
@@ -173,52 +204,301 @@ pub async fn get_kit(pool: &PgPool, id: i64) -> anyhow::Result<Option<Kit>> {
     Ok(kit)
 }
 
-fn append_kit_filters<'a>(builder: &mut QueryBuilder<'a, Postgres>, q: &'a KitQuery) {
-    let mut needs_where = true;
-    let mut push_where = |b: &mut QueryBuilder<'a, Postgres>| {
-        if needs_where {
-            b.push(" WHERE ");
-            needs_where = false;
-        } else {
-            b.push(" AND ");
-        }
+struct KitSearchPlan {
+    parsed: ParsedQuery,
+    sort: KitSort,
+    raw_query: Option<String>,
+    norm_tokens: Vec<String>,
+    /// Typed as one character (e.g. "ν", which normalises to "nu"): match at a word start only.
+    word_start_only: Vec<bool>,
+    like_binds: Vec<String>,
+    has_tokens: bool,
+}
+
+async fn normalized_search_tokens(
+    pool: &PgPool,
+    tokens: &[String],
+) -> anyhow::Result<Vec<(String, String)>> {
+    if tokens.is_empty() {
+        return Ok(vec![]);
+    }
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        r#"
+        SELECT n, tok
+        FROM unnest($1::text[]) WITH ORDINALITY AS t(tok, i),
+        LATERAL (SELECT public.gunpla_norm(tok) AS n) x
+        WHERE n <> ''
+        ORDER BY i
+        "#,
+    )
+    .bind(tokens)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
+async fn build_kit_search_plan(pool: &PgPool, q: &KitQuery) -> anyhow::Result<KitSearchPlan> {
+    let parsed = q
+        .q
+        .as_deref()
+        .map(search::parse_query)
+        .unwrap_or_else(|| ParsedQuery {
+            grade: None,
+            tokens: vec![],
+        });
+
+    let (norm_tokens, word_start_only): (Vec<String>, Vec<bool>) =
+        normalized_search_tokens(pool, &parsed.tokens)
+            .await?
+            .into_iter()
+            .map(|(n, raw)| (n, raw.chars().count() == 1))
+            .unzip();
+    let has_tokens = !norm_tokens.is_empty();
+    let sort = match q.sort {
+        Some(KitSort::Relevance) if !has_tokens => KitSort::Newest,
+        Some(s) => s,
+        None if !has_tokens => KitSort::Newest,
+        None => KitSort::Relevance,
     };
 
-    if q.gunpla_only {
-        push_where(builder);
-        builder.push("is_gunpla = true");
-    }
-    if let Some(grade) = &q.grade {
-        push_where(builder);
-        builder.push("grade = ");
-        builder.push_bind(grade);
-    }
-    if let Some(term) = &q.q {
-        let term: String = term.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
-        if !term.is_empty() {
-            push_where(builder);
-            builder.push("(");
-            builder.push("name ILIKE '%' || ");
-            builder.push_bind(term.clone());
-            builder.push(" || '%' OR name_en ILIKE '%' || ");
-            builder.push_bind(term.clone());
-            builder.push(" || '%' OR product_code ILIKE '%' || ");
-            builder.push_bind(term.clone());
-            builder.push(" || '%')");
-        }
+    let like_binds: Vec<String> = norm_tokens.iter().map(|t| escape_like(t)).collect();
+    let raw_query = q.q.as_ref().filter(|s| !s.is_empty()).cloned();
+
+    Ok(KitSearchPlan {
+        parsed,
+        sort,
+        raw_query,
+        like_binds,
+        norm_tokens,
+        word_start_only,
+        has_tokens,
+    })
+}
+
+fn push_sql_where<'a>(needs_where: &mut bool, builder: &mut QueryBuilder<'a, Postgres>) {
+    if *needs_where {
+        builder.push(" WHERE ");
+        *needs_where = false;
+    } else {
+        builder.push(" AND ");
     }
 }
 
-pub async fn list_kits(pool: &PgPool, q: &KitQuery) -> anyhow::Result<(Vec<Kit>, i64)> {
-    let mut count_builder = QueryBuilder::new("SELECT COUNT(*)::bigint FROM kits");
-    append_kit_filters(&mut count_builder, q);
-    let total: i64 = count_builder.build_query_scalar().fetch_one(pool).await?;
+fn append_base_filters<'a>(
+    builder: &mut QueryBuilder<'a, Postgres>,
+    needs_where: &mut bool,
+    q: &'a KitQuery,
+    plan: &'a KitSearchPlan,
+) {
+    if q.gunpla_only {
+        push_sql_where(needs_where, builder);
+        builder.push("kits.is_gunpla = true");
+    }
+    if let Some(grade) = &q.grade {
+        push_sql_where(needs_where, builder);
+        builder.push("kits.grade = ");
+        builder.push_bind(grade);
+    }
+    if let Some(grade) = &plan.parsed.grade {
+        push_sql_where(needs_where, builder);
+        builder.push("kits.grade = ");
+        builder.push_bind(grade);
+    }
+    if q.manual_only {
+        push_sql_where(needs_where, builder);
+        builder.push("kits.manual_ready_at IS NOT NULL");
+    }
+    if let Some(ids) = &q.ids {
+        push_sql_where(needs_where, builder);
+        builder.push("kits.id = ANY(");
+        builder.push_bind(ids);
+        builder.push(")");
+    }
+}
+
+fn append_token_primary<'a>(
+    builder: &mut QueryBuilder<'a, Postgres>,
+    needs_where: &mut bool,
+    plan: &KitSearchPlan,
+) {
+    if !plan.has_tokens {
+        return;
+    }
+    for ((tok, like), &word_start) in plan
+        .norm_tokens
+        .iter()
+        .zip(&plan.like_binds)
+        .zip(&plan.word_start_only)
+    {
+        push_sql_where(needs_where, builder);
+        builder.push("(");
+        if !word_start {
+            builder.push("(kits.search_words LIKE '%' || ");
+            builder.push_bind(like.clone());
+            builder.push(" || '%' ESCAPE '\\' OR kits.search_compact LIKE '%' || ");
+            builder.push_bind(like.clone());
+            builder.push(" || '%' ESCAPE '\\')");
+        } else {
+            builder.push("kits.search_words ~ ('(^| )' || ");
+            builder.push_bind(tok.clone());
+            builder.push(")");
+        }
+        builder.push(")");
+    }
+}
+
+fn append_token_fuzzy<'a>(
+    builder: &mut QueryBuilder<'a, Postgres>,
+    needs_where: &mut bool,
+    plan: &KitSearchPlan,
+) {
+    for tok in &plan.norm_tokens {
+        push_sql_where(needs_where, builder);
+        builder.push("word_similarity(");
+        builder.push_bind(tok.clone());
+        builder.push(", kits.search_words) >= 0.5");
+    }
+}
+
+fn append_relevance_score(
+    builder: &mut QueryBuilder<'_, Postgres>,
+    plan: &KitSearchPlan,
+) {
+    builder.push(" (0");
+    if plan.has_tokens {
+        builder.push(" + CASE WHEN ");
+        for (i, tok) in plan.norm_tokens.iter().enumerate() {
+            if i > 0 {
+                builder.push(" AND ");
+            }
+            builder.push("(position(");
+            builder.push_bind(tok.clone());
+            builder.push(" IN gunpla_norm(COALESCE(kits.name_en, ''))) > 0)");
+        }
+        builder.push(" THEN 3 ELSE 0 END");
+
+        if let Some(first) = plan.norm_tokens.first() {
+            builder.push(" + CASE WHEN (");
+            builder.push(
+                "array_to_string((string_to_array(",
+            );
+            builder.push(TITLE_PREFIX_STRIPPED);
+            builder.push(", ' '))[1:3], ' ')",
+            );
+            builder.push(" LIKE '% ' || ");
+            builder.push_bind(first.clone());
+            builder.push(" || '%' OR split_part(");
+            builder.push(TITLE_PREFIX_STRIPPED);
+            builder.push(", ' ', 1) = ");
+            builder.push_bind(first.clone());
+            builder.push(") THEN 2 ELSE 0 END");
+        }
+
+        builder.push(
+            " - CASE WHEN (kits.name ~* '(LIMITED|GUNDAM BASE|ガンダムベース)' OR kits.name_en ~* '(LIMITED|GUNDAM BASE|ガンダムベース)') THEN 2 ELSE 0 END",
+        );
+
+        if let Some(raw) = &plan.raw_query {
+            builder.push(" + similarity(kits.search_words, gunpla_norm(");
+            builder.push_bind(raw.clone());
+            builder.push("))");
+        }
+    }
+    builder.push(") ");
+}
+
+fn append_order(
+    builder: &mut QueryBuilder<'_, Postgres>,
+    plan: &KitSearchPlan,
+    fuzzy: bool,
+) {
+    if fuzzy {
+        if plan.sort == KitSort::Newest {
+            builder.push(" ORDER BY kits.manual_ready_at IS NOT NULL DESC, kits.release_date DESC NULLS LAST, kits.id DESC");
+            return;
+        }
+        builder.push(" ORDER BY fuzzy_score DESC, kits.manual_ready_at IS NOT NULL DESC");
+    } else {
+        builder.push(" ORDER BY kits.manual_ready_at IS NOT NULL DESC");
+        if plan.sort == KitSort::Relevance && plan.has_tokens {
+            builder.push(", relevance_score DESC");
+        }
+    }
+    builder.push(", kits.release_date DESC NULLS LAST, kits.id DESC");
+}
+
+pub async fn list_kits(pool: &PgPool, q: &KitQuery) -> anyhow::Result<KitPage> {
+    let plan = build_kit_search_plan(pool, q).await?;
+
+    async fn count_for(
+        pool: &PgPool,
+        q: &KitQuery,
+        plan: &KitSearchPlan,
+        fuzzy: bool,
+    ) -> anyhow::Result<i64> {
+        let mut needs_where = true;
+
+        let mut count_builder = QueryBuilder::new("SELECT COUNT(*)::bigint FROM kits");
+        append_base_filters(&mut count_builder, &mut needs_where, q, plan);
+        if fuzzy {
+            append_token_fuzzy(&mut count_builder, &mut needs_where, plan);
+        } else {
+            append_token_primary(&mut count_builder, &mut needs_where, plan);
+        }
+        Ok(count_builder.build_query_scalar().fetch_one(pool).await?)
+    }
+
+    let mut fuzzy = false;
+    let total = if !plan.has_tokens || q.ids.is_some() {
+        count_for(pool, q, &plan, false).await?
+    } else {
+        let primary = count_for(pool, q, &plan, false).await?;
+        if primary == 0 {
+            fuzzy = true;
+            count_for(pool, q, &plan, true).await?
+        } else {
+            primary
+        }
+    };
 
     let per_page = q.per_page.clamp(1, 100);
     let offset = (q.page.max(1) - 1).saturating_mul(per_page);
-    let mut list_builder = QueryBuilder::new("SELECT * FROM kits");
-    append_kit_filters(&mut list_builder, q);
-    list_builder.push(" ORDER BY release_date DESC NULLS LAST, id DESC LIMIT ");
+
+    let mut list_builder = QueryBuilder::new("SELECT kits.*, ");
+    list_builder.push(STEP_COUNT_SQL);
+    if fuzzy {
+        list_builder.push(", (");
+        for (i, tok) in plan.norm_tokens.iter().enumerate() {
+            if i > 0 {
+                list_builder.push(" + ");
+            }
+            list_builder.push("word_similarity(");
+            list_builder.push_bind(tok.clone());
+            list_builder.push(", kits.search_words)");
+        }
+        if plan.norm_tokens.is_empty() {
+            list_builder.push("0");
+        }
+        list_builder.push(") AS fuzzy_score");
+    } else if plan.sort == KitSort::Relevance && plan.has_tokens {
+        list_builder.push(", ");
+        append_relevance_score(&mut list_builder, &plan);
+        list_builder.push(" AS relevance_score");
+    }
+
+    list_builder.push(" FROM kits");
+    {
+        let mut needs_where = true;
+        append_base_filters(&mut list_builder, &mut needs_where, q, &plan);
+        if fuzzy {
+            append_token_fuzzy(&mut list_builder, &mut needs_where, &plan);
+        } else {
+            append_token_primary(&mut list_builder, &mut needs_where, &plan);
+        }
+    }
+
+    append_order(&mut list_builder, &plan, fuzzy);
+    list_builder.push(" LIMIT ");
     list_builder.push_bind(per_page);
     list_builder.push(" OFFSET ");
     list_builder.push_bind(offset);
@@ -230,7 +510,12 @@ pub async fn list_kits(pool: &PgPool, q: &KitQuery) -> anyhow::Result<(Vec<Kit>,
         .into_iter()
         .map(kit_with_flags)
         .collect();
-    Ok((kits, total))
+
+    Ok(KitPage {
+        items: kits,
+        total,
+        fuzzy,
+    })
 }
 
 pub async fn kits_needing_pages(pool: &PgPool, limit: i64) -> anyhow::Result<Vec<Kit>> {

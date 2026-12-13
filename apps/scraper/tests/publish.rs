@@ -62,6 +62,7 @@ fn sample_kit(id: i64) -> Kit {
         crawled_at: Utc::now(),
         manual_ready_at: None,
         has_manual: false,
+        step_count: 0,
     }
 }
 

@@ -1239,6 +1239,7 @@ dependencies = [
  "serde",
  "sqlx",
  "tokio",
+ "unicode-normalization",
 ]
 
 [[package]]

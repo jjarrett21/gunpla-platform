@@ -1,518 +1,402 @@
 "use client";
 
-import Link from "next/link";
-import { useState, useEffect, useRef } from "react";
-import { apiBase } from "../lib/api";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { CATALOG_URL_KEY } from "../lib/kitPage";
+import { useRouter, useSearchParams } from "next/navigation";
+import { searchKits, type Kit } from "../lib/api";
+import {
+  clearUrlWriteQueues,
+  draftForProgrammaticQ,
+  emptyStateRecovery,
+  enqueueUrlWrite,
+  mergeFilterPatchOntoIntended,
+  reactToUrlChange,
+  removeFirstGradeTokenFromQuery,
+} from "../lib/homeState";
 import { hasMoreItems, shouldApplyFetchResult } from "../lib/kitsUi";
+import {
+  readSearchState,
+  writeSearchState,
+  type SearchState,
+} from "../lib/search";
+import { sanitizeSearchParam } from "../lib/searchParam";
+import { ContinueShelf } from "./components/ContinueShelf";
+import { EmptyState } from "./components/EmptyState";
+import { GradeChips } from "./components/GradeChips";
+import { KitGrid } from "./components/KitGrid";
+import { SearchBox } from "./components/SearchBox";
 
-interface Kit {
-  id: number;
-  name: string;
-  name_en: string | null;
-  product_code: string;
-  brand: string;
-  series: string;
-  grade: string | null;
-  is_gunpla: boolean;
-  release_date: string | null;
-  image_url: string;
-  pdf_url: string | null;
-  page_count: number | null;
-  crawled_at: string;
-  has_manual: boolean;
-}
+function HomeContent() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const urlState = readSearchState(searchParams);
+  const stateKey = writeSearchState(urlState);
 
-interface KitsListResponse {
-  items: Kit[];
-  total: number;
-  page: number;
-  per_page: number;
-}
+  const [inputQ, setInputQ] = useState(urlState.q);
+  const handleInputQChange = useCallback((value: string) => {
+    setInputQ(sanitizeSearchParam(value));
+  }, []);
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const requestIdRef = useRef(0);
+  const pendingWritesRef = useRef<string[]>([]);
+  const supersededWritesRef = useRef<string[]>([]);
+  const fetchAbortRef = useRef<AbortController | null>(null);
 
-const displayTitle = (kit: Kit) => kit.name_en ?? kit.name;
+  const [items, setItems] = useState<Kit[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [fuzzy, setFuzzy] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // Search state the current items were fetched for; differs from stateKey until the new fetch lands.
+  const [itemsKey, setItemsKey] = useState<string | null>(null);
 
-const LoadingSkeleton = () => (
-  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
-    {[...Array(8)].map((_, i) => (
-      <div key={i} className="card p-0 overflow-hidden">
-        <div className="skeleton h-48 w-full" />
-        <div className="p-4 space-y-3">
-          <div className="skeleton h-6 w-3/4" />
-          <div className="skeleton h-4 w-1/2" />
-          <div className="skeleton h-4 w-2/3" />
-        </div>
-      </div>
-    ))}
-  </div>
-);
+  const urlStateRef = useRef(urlState);
+  urlStateRef.current = urlState;
+  const intendedStateRef = useRef(urlState);
+  const inputQRef = useRef(inputQ);
+  inputQRef.current = inputQ;
 
-const ManualIcon = () => (
-  <svg
-    className="w-4 h-4"
-    fill="none"
-    stroke="currentColor"
-    viewBox="0 0 24 24"
-  >
-    <path
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      strokeWidth={2}
-      d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"
-    />
-  </svg>
-);
+  const cancelDebounce = useCallback(() => {
+    if (debounceRef.current !== null) {
+      clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
+  }, []);
 
-function KitCard({ kit, index }: { kit: Kit; index: number }) {
-  const title = displayTitle(kit);
+  const writeUrl = useCallback(
+    (next: SearchState) => {
+      const sanitized: SearchState = {
+        ...next,
+        q: sanitizeSearchParam(next.q),
+      };
+      intendedStateRef.current = sanitized;
+      const serialized = writeSearchState(sanitized);
+      pendingWritesRef.current = enqueueUrlWrite(
+        pendingWritesRef.current,
+        serialized,
+      );
+      router.replace(serialized === "" ? "/" : `/?${serialized}`, {
+        scroll: false,
+      });
+    },
+    [router],
+  );
+
+  useEffect(() => {
+    setInputQ((draft) => {
+      const pendingBefore = pendingWritesRef.current.length;
+      const effect = reactToUrlChange(
+        stateKey,
+        urlState.q,
+        draft,
+        pendingWritesRef.current,
+        supersededWritesRef.current,
+      );
+      pendingWritesRef.current = effect.state.pendingWrites;
+      // Adopt the URL as the intended state only once no newer write is still in flight.
+      if (pendingBefore > 0 && effect.state.pendingWrites.length === 0) {
+        intendedStateRef.current = urlState;
+      }
+      supersededWritesRef.current = effect.state.supersededWrites;
+      if (effect.cancelDebounce) {
+        cancelDebounce();
+        intendedStateRef.current = {
+          q: effect.state.draftQ,
+          grade: urlState.grade,
+          manual: urlState.manual,
+        };
+      }
+      return effect.state.draftQ;
+    });
+  }, [stateKey, urlState.q, cancelDebounce]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const cleared = clearUrlWriteQueues();
+      pendingWritesRef.current = cleared.pendingWrites;
+      supersededWritesRef.current = cleared.supersededWrites;
+      cancelDebounce();
+      const restored = readSearchState(new URLSearchParams(window.location.search));
+      intendedStateRef.current = restored;
+      setInputQ(restored.q);
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [cancelDebounce]);
+
+  // Clamp over-limit query strings in the URL bar to match the API.
+  useEffect(() => {
+    const rawQ = searchParams.get("q") ?? "";
+    if (sanitizeSearchParam(rawQ) !== rawQ) {
+      writeUrl({ ...urlState, q: sanitizeSearchParam(rawQ) });
+    }
+  }, [searchParams, urlState, writeUrl]);
+
+  // Remember the catalog view so the kit page's "Back to catalog" returns to it.
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(CATALOG_URL_KEY, stateKey === "" ? "/" : `/?${stateKey}`);
+    } catch {
+      // storage unavailable: Back to catalog falls back to "/"
+    }
+  }, [stateKey]);
+
+  const commitState = useCallback(
+    (next: SearchState) => {
+      cancelDebounce();
+      setInputQ(draftForProgrammaticQ(next.q));
+      writeUrl(next);
+    },
+    [cancelDebounce, writeUrl],
+  );
+
+  const patchFilterState = useCallback(
+    (patch: Partial<SearchState>) => {
+      cancelDebounce();
+      writeUrl(
+        mergeFilterPatchOntoIntended(
+          intendedStateRef.current,
+          inputQRef.current,
+          patch,
+        ),
+      );
+    },
+    [cancelDebounce, writeUrl],
+  );
+
+  useEffect(() => {
+    if (inputQ === urlState.q) {
+      return;
+    }
+    if (debounceRef.current !== null) {
+      clearTimeout(debounceRef.current);
+    }
+    debounceRef.current = setTimeout(() => {
+      writeUrl({ ...urlStateRef.current, q: sanitizeSearchParam(inputQ) });
+    }, 200);
+    return () => {
+      if (debounceRef.current !== null) {
+        clearTimeout(debounceRef.current);
+      }
+    };
+  }, [inputQ, urlState.q, writeUrl]);
+
+  const flushSearch = () => {
+    cancelDebounce();
+    if (inputQ !== urlState.q) {
+      writeUrl({ ...urlState, q: inputQ });
+    }
+  };
+
+  const clearSearch = () => {
+    commitState({ ...urlStateRef.current, q: "" });
+  };
+
+  const runFetch = useCallback(
+    (state: SearchState, pageNum: number, mode: "replace" | "append") => {
+      fetchAbortRef.current?.abort();
+      const controller = new AbortController();
+      fetchAbortRef.current = controller;
+      const rid = ++requestIdRef.current;
+
+      if (mode === "replace") {
+        setLoadingMore(false);
+        setPage(1);
+        setItems([]);
+        setLoading(true);
+        setError(null);
+        setFuzzy(false);
+      } else {
+        setLoadingMore(true);
+      }
+
+      void (async () => {
+        try {
+          const data = await searchKits(state, pageNum, controller.signal);
+          if (!shouldApplyFetchResult(rid, requestIdRef.current)) {
+            return;
+          }
+          if (mode === "append") {
+            setItems((prev) => [...prev, ...data.items]);
+          } else {
+            setItems(data.items);
+            setItemsKey(writeSearchState(state));
+          }
+          setTotal(data.total);
+          setPage(data.page);
+          setFuzzy(data.fuzzy);
+        } catch (err) {
+          if (controller.signal.aborted) {
+            return;
+          }
+          if (!shouldApplyFetchResult(rid, requestIdRef.current)) {
+            return;
+          }
+          setError(err instanceof Error ? err.message : "Unknown error");
+          if (mode === "replace") {
+            setItems([]);
+            setTotal(0);
+          }
+        } finally {
+          if (shouldApplyFetchResult(rid, requestIdRef.current)) {
+            if (mode === "replace") {
+              setLoading(false);
+            } else {
+              setLoadingMore(false);
+            }
+          }
+        }
+      })();
+    },
+    [],
+  );
+
+  useEffect(() => {
+    const state = readSearchState(searchParams);
+    runFetch(state, 1, "replace");
+    return () => {
+      fetchAbortRef.current?.abort();
+    };
+  }, [stateKey, searchParams, runFetch]);
+
+  const loadMore = useCallback(() => {
+    if (loadingMore || loading || !hasMoreItems(items.length, total)) {
+      return;
+    }
+    runFetch(urlState, page + 1, "append");
+  }, [items.length, loading, loadingMore, page, runFetch, total, urlState]);
+
+  const retry = useCallback(() => {
+    setError(null);
+    runFetch(urlState, 1, "replace");
+  }, [runFetch, urlState]);
+
+  const showShelf = urlState.q === "";
+  const showEmpty = !loading && !error && items.length === 0;
+  const recovery = emptyStateRecovery(urlState);
+  const resultsState: "loading" | "ready" | "empty" | null = error
+    ? null
+    : loading || itemsKey !== stateKey
+      ? "loading"
+      : showEmpty
+        ? "empty"
+        : "ready";
+
   return (
-    <div
-      className="card p-0 overflow-hidden group"
-      style={{ animationDelay: `${index * 50}ms` }}
-    >
-      <Link href={`/kits/${kit.id}`} className="block">
-        <div className="relative h-48 bg-gray-100 overflow-hidden">
-          <span className="absolute inset-0 flex items-center justify-center text-4xl font-black text-gray-300">
-            {kit.grade ?? "KIT"}
-          </span>
-          {kit.image_url && (
-            <img
-              src={kit.image_url}
-              alt={title}
-              onError={(e) => {
-                e.currentTarget.style.display = "none";
+    <main className="min-h-screen bg-gray-50">
+      <div className="container mx-auto px-4 py-4 sm:px-6 lg:px-8">
+        <div className="mb-4">
+          <SearchBox
+            value={inputQ}
+            onChange={handleInputQChange}
+            onEnter={flushSearch}
+            onClear={clearSearch}
+          />
+        </div>
+        <div className="mb-6">
+          <GradeChips
+            state={urlState}
+            onChange={patchFilterState}
+            onToggleManual={() =>
+              patchFilterState({ manual: !intendedStateRef.current.manual })
+            }
+          />
+        </div>
+
+        {showShelf && <ContinueShelf />}
+
+        {fuzzy && urlState.q !== "" && items.length > 0 && (
+          <p className="mb-3 text-sm text-gray-600">
+            Showing close matches for &quot;{urlState.q}&quot;
+          </p>
+        )}
+
+        {error && (
+          <div className="mb-6 rounded-xl border border-red-200 bg-red-50 px-4 py-6 text-center">
+            <p className="text-red-800">Couldn&apos;t load kits</p>
+            <button
+              type="button"
+              onClick={retry}
+              className="mt-4 min-h-11 rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-600 focus-visible:ring-offset-2"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
+        <div
+          {...(resultsState !== null
+            ? {
+                "data-results-for": urlState.q,
+                "data-results-state": resultsState,
+              }
+            : {})}
+        >
+          {showEmpty && (
+            <EmptyState
+              q={urlState.q}
+              recovery={recovery}
+              onClearFilters={() => patchFilterState({ grade: null })}
+              onIncludeWithoutManual={() => patchFilterState({ manual: false })}
+              onSearchAllGrades={() => {
+                if (recovery.searchAllGradesRemovesQueryToken) {
+                  commitState({
+                    ...urlStateRef.current,
+                    q: removeFirstGradeTokenFromQuery(urlState.q),
+                  });
+                } else {
+                  patchFilterState({ grade: null });
+                }
               }}
-              className="relative w-full h-full object-cover group-hover:scale-110 transition-transform duration-500"
             />
           )}
-          <div className="absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300" />
-          {kit.has_manual && (
-            <span className="absolute top-3 right-3 px-2 py-1 bg-green-600 text-white text-xs font-bold rounded-full shadow">
-              Manual ready
-            </span>
+
+          {!error && !showEmpty && (
+            <KitGrid
+              items={items}
+              total={total}
+              loading={loading}
+              loadingMore={loadingMore}
+              onLoadMore={loadMore}
+            />
           )}
         </div>
-
-        <div className="p-6 pb-4">
-          <h3 className="text-lg font-bold text-gray-900 mb-1 line-clamp-2 group-hover:text-primary-600 transition-colors">
-            {title}
-          </h3>
-          {kit.name_en && (
-            <p className="text-sm text-gray-500 mb-3 line-clamp-2">{kit.name}</p>
-          )}
-
-          <div className="flex flex-wrap gap-2 mb-3">
-            {kit.grade && (
-              <span className="px-2 py-1 bg-blue-100 text-blue-800 text-xs font-semibold rounded-full">
-                {kit.grade}
-              </span>
-            )}
-          </div>
-
-          <div className="space-y-2 text-sm text-gray-600">
-            <div className="flex items-center justify-between">
-              <span className="font-medium">Series:</span>
-              <span className="text-right">{kit.series}</span>
-            </div>
-          </div>
-        </div>
-      </Link>
-
-      <div className="flex items-center justify-between px-6 pb-6 pt-4 border-t border-gray-100 mx-6">
-        <div className="flex space-x-3">
-          {kit.pdf_url && (
-            <a
-              href={kit.pdf_url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex items-center space-x-1 text-green-600 hover:text-green-800 text-sm font-medium transition-colors"
-            >
-              <ManualIcon />
-              <span>Manual</span>
-            </a>
-          )}
-        </div>
-        {kit.release_date && (
-          <span className="text-xs text-gray-400">{kit.release_date}</span>
-        )}
       </div>
-    </div>
+    </main>
+  );
+}
+
+function HomeFallback() {
+  return (
+    <main className="min-h-screen bg-gray-50">
+      <div className="container mx-auto px-4 py-4 sm:px-6 lg:px-8">
+        <div className="mb-4 h-11 animate-pulse rounded-lg bg-gray-200" />
+        <div className="mb-6 -mx-4 flex gap-2 overflow-x-hidden px-4 pb-1 sm:mx-0 sm:px-0">
+          {[...Array(4)].map((_, i) => (
+            <div
+              key={i}
+              className="h-11 w-16 shrink-0 animate-pulse rounded-full bg-gray-200"
+            />
+          ))}
+        </div>
+        <KitGrid
+          items={[]}
+          total={0}
+          loading
+          loadingMore={false}
+          onLoadMore={() => {}}
+        />
+      </div>
+    </main>
   );
 }
 
 export default function Home() {
-  const [kits, setKits] = useState<Kit[]>([]);
-  const [total, setTotal] = useState(0);
-  const [collectionPage, setCollectionPage] = useState(1);
-  const [loading, setLoading] = useState(true);
-  const [collectionLoadingMore, setCollectionLoadingMore] = useState(false);
-
-  const [searchQuery, setSearchQuery] = useState("");
-  const [searchResults, setSearchResults] = useState<Kit[]>([]);
-  const [searchTotal, setSearchTotal] = useState(0);
-  const [searchPage, setSearchPage] = useState(1);
-  const [activeSearch, setActiveSearch] = useState("");
-  const [searchLoading, setSearchLoading] = useState(false);
-  const [searchLoadingMore, setSearchLoadingMore] = useState(false);
-  const [searchError, setSearchError] = useState<string | null>(null);
-  const [searchPerformed, setSearchPerformed] = useState(false);
-
-  const [error, setError] = useState<string | null>(null);
-
-  const collectionRequestId = useRef(0);
-  const searchRequestId = useRef(0);
-
-  const fetchKitsPage = async (params: {
-    q?: string;
-    page: number;
-  }): Promise<KitsListResponse> => {
-    const searchParams = new URLSearchParams();
-    if (params.q?.trim()) {
-      searchParams.set("q", params.q.trim());
-    }
-    searchParams.set("page", String(params.page));
-    const url = `${apiBase()}/api/v1/kits?${searchParams.toString()}`;
-    const response = await fetch(url);
-    if (!response.ok) {
-      throw new Error("Failed to fetch kits");
-    }
-    return (await response.json()) as KitsListResponse;
-  };
-
-  useEffect(() => {
-    const requestId = ++collectionRequestId.current;
-    const load = async () => {
-      try {
-        const data = await fetchKitsPage({ page: 1 });
-        if (!shouldApplyFetchResult(requestId, collectionRequestId.current)) {
-          return;
-        }
-        setKits(data.items);
-        setTotal(data.total);
-        setCollectionPage(data.page);
-      } catch (err) {
-        if (!shouldApplyFetchResult(requestId, collectionRequestId.current)) {
-          return;
-        }
-        setError(err instanceof Error ? err.message : "Unknown error");
-      } finally {
-        if (shouldApplyFetchResult(requestId, collectionRequestId.current)) {
-          setLoading(false);
-        }
-      }
-    };
-
-    load();
-  }, []);
-
-  const loadMoreCollection = async () => {
-    setCollectionLoadingMore(true);
-    const requestId = ++collectionRequestId.current;
-    try {
-      const nextPage = collectionPage + 1;
-      const data = await fetchKitsPage({ page: nextPage });
-      if (!shouldApplyFetchResult(requestId, collectionRequestId.current)) {
-        return;
-      }
-      setKits((prev) => [...prev, ...data.items]);
-      setTotal(data.total);
-      setCollectionPage(data.page);
-    } catch (err) {
-      if (!shouldApplyFetchResult(requestId, collectionRequestId.current)) {
-        return;
-      }
-      setError(err instanceof Error ? err.message : "Unknown error");
-    } finally {
-      if (shouldApplyFetchResult(requestId, collectionRequestId.current)) {
-        setCollectionLoadingMore(false);
-      }
-    }
-  };
-
-  const searchGunpla = async () => {
-    const query = searchQuery.trim();
-    if (!query || searchLoading) return;
-
-    const requestId = ++searchRequestId.current;
-    setSearchLoading(true);
-    setSearchError(null);
-    setSearchPerformed(true);
-    setSearchPage(1);
-
-    try {
-      const data = await fetchKitsPage({ q: query, page: 1 });
-      if (!shouldApplyFetchResult(requestId, searchRequestId.current)) {
-        return;
-      }
-      setSearchResults(data.items);
-      setSearchTotal(data.total);
-      setActiveSearch(query);
-      setSearchPage(data.page);
-    } catch (err) {
-      if (!shouldApplyFetchResult(requestId, searchRequestId.current)) {
-        return;
-      }
-      setSearchResults([]);
-      setSearchTotal(0);
-      setActiveSearch(query);
-      setSearchError(
-        err instanceof Error ? err.message : "Search failed",
-      );
-    } finally {
-      if (shouldApplyFetchResult(requestId, searchRequestId.current)) {
-        setSearchLoading(false);
-      }
-    }
-  };
-
-  const loadMoreSearch = async () => {
-    if (!activeSearch) return;
-    setSearchLoadingMore(true);
-    const requestId = ++searchRequestId.current;
-    try {
-      const nextPage = searchPage + 1;
-      const data = await fetchKitsPage({ q: activeSearch, page: nextPage });
-      if (!shouldApplyFetchResult(requestId, searchRequestId.current)) {
-        return;
-      }
-      setSearchResults((prev) => [...prev, ...data.items]);
-      setSearchTotal(data.total);
-      setSearchPage(data.page);
-    } catch (err) {
-      if (!shouldApplyFetchResult(requestId, searchRequestId.current)) {
-        return;
-      }
-      setSearchError(
-        err instanceof Error ? err.message : "Search failed",
-      );
-    } finally {
-      if (shouldApplyFetchResult(requestId, searchRequestId.current)) {
-        setSearchLoadingMore(false);
-      }
-    }
-  };
-
-  const showSearchPanel =
-    searchPerformed && (searchLoading || searchError || activeSearch !== "");
-
-  if (loading) {
-    return (
-      <div className="min-h-screen bg-gradient-to-br from-slate-50 via-blue-50 to-indigo-50">
-        <div className="container mx-auto px-4 py-8">
-          <div className="text-center mb-12">
-            <div className="inline-flex items-center space-x-3 mb-6">
-              <div className="w-12 h-12 bg-primary-600 rounded-xl flex items-center justify-center animate-pulse-soft">
-                <span className="text-2xl">🤖</span>
-              </div>
-              <div className="skeleton h-8 w-48" />
-            </div>
-            <div className="skeleton h-4 w-64 mx-auto mb-2" />
-            <div className="skeleton h-4 w-48 mx-auto" />
-          </div>
-          <LoadingSkeleton />
-        </div>
-      </div>
-    );
-  }
-
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-50 via-blue-50 to-indigo-50">
-      <header className="glass border-b border-white/20 sticky top-0 z-40">
-        <div className="container mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="flex justify-between items-center py-4">
-            <div className="flex items-center space-x-3">
-              <div className="w-10 h-10 gradient-gundam rounded-xl flex items-center justify-center">
-                <span className="text-xl">🤖</span>
-              </div>
-              <div>
-                <h1 className="text-2xl font-bold text-gradient">
-                  Gunpla Platform
-                </h1>
-                <p className="text-sm text-gray-600">
-                  Build Instructions & Model Database
-                </p>
-              </div>
-            </div>
-          </div>
-        </div>
-      </header>
-
-      <div className="bg-gradient-to-r from-primary-600 via-blue-600 to-indigo-600 text-white">
-        <div className="container mx-auto px-4 sm:px-6 lg:px-8 py-16">
-          <div className="max-w-4xl mx-auto text-center">
-            <h2 className="text-4xl md:text-5xl font-bold mb-6">
-              Find Your Perfect
-              <span className="block text-yellow-300">Gundam Kit</span>
-            </h2>
-            <p className="text-xl text-blue-100 mb-8 max-w-2xl mx-auto">
-              Search thousands of Gunpla models and access their build
-              instructions instantly
-            </p>
-
-            <div className="max-w-2xl mx-auto">
-              <div className="flex gap-4">
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      void searchGunpla();
-                    }
-                  }}
-                  placeholder="Search by model name, series, or grade..."
-                  className="flex-1 px-6 py-4 text-lg border border-gray-300 rounded-xl focus:ring-4 focus:ring-blue-100 focus:border-blue-500 transition-all"
-                />
-                <button
-                  onClick={() => void searchGunpla()}
-                  disabled={searchLoading}
-                  className="px-8 py-4 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white font-semibold rounded-xl transition-all transform hover:scale-105 focus:ring-4 focus:ring-blue-200"
-                >
-                  {searchLoading ? "Searching..." : "Search"}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {showSearchPanel && (
-        <div className="container mx-auto px-4 sm:px-6 lg:px-8 py-8">
-          <div className="flex items-center justify-between mb-6">
-            <h3 className="text-2xl font-bold text-gray-900">
-              Search Results
-              {activeSearch && (
-                <span className="text-gray-500 font-normal text-lg ml-2">
-                  for &quot;{activeSearch}&quot;
-                </span>
-              )}
-              <span className="ml-3 bg-primary-100 text-primary-700 px-3 py-1 rounded-full text-sm font-medium">
-                {searchTotal}
-              </span>
-            </h3>
-          </div>
-
-          {searchError && (
-            <div className="bg-red-50 border border-red-200 rounded-2xl p-6 mb-8">
-              <h4 className="text-lg font-medium text-red-800">
-                Search failed
-              </h4>
-              <p className="mt-2 text-red-700">{searchError}</p>
-            </div>
-          )}
-
-          {searchLoading && <LoadingSkeleton />}
-
-          {!searchLoading &&
-            !searchError &&
-            activeSearch &&
-            searchResults.length === 0 && (
-              <div className="text-center py-12 text-gray-600">
-                No kits match &quot;{activeSearch}&quot;
-              </div>
-            )}
-
-          {!searchLoading && searchResults.length > 0 && (
-            <>
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6 mb-8">
-                {searchResults.map((kit, index) => (
-                  <KitCard key={kit.id} kit={kit} index={index} />
-                ))}
-              </div>
-              {hasMoreItems(searchResults.length, searchTotal) && (
-                <div className="text-center">
-                  <button
-                    type="button"
-                    onClick={() => void loadMoreSearch()}
-                    disabled={searchLoadingMore}
-                    className="px-6 py-3 bg-white border border-gray-300 rounded-xl font-semibold text-gray-800 hover:bg-gray-50 disabled:opacity-60"
-                  >
-                    {searchLoadingMore ? "Loading..." : "Load more"}
-                  </button>
-                </div>
-              )}
-            </>
-          )}
-        </div>
-      )}
-
-      <main className="container mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        {error ? (
-          <div className="bg-red-50 border border-red-200 rounded-2xl p-6 mb-8 animate-slide-up">
-            <div className="flex">
-              <div className="flex-shrink-0">
-                <span className="text-red-500 text-xl">⚠️</span>
-              </div>
-              <div className="ml-4">
-                <h3 className="text-lg font-medium text-red-800">
-                  Error Loading Models
-                </h3>
-                <div className="mt-2 text-red-700">
-                  <p>{error}</p>
-                </div>
-              </div>
-            </div>
-          </div>
-        ) : kits.length === 0 ? (
-          <div className="text-center py-16">
-            <div className="text-8xl mb-6">🤖</div>
-            <h3 className="text-2xl font-bold text-gray-900 mb-4">
-              No Gunpla Models Found
-            </h3>
-            <p className="text-gray-600 mb-8 max-w-md mx-auto">
-              The catalog is still loading. Check back soon.
-            </p>
-          </div>
-        ) : (
-          <div className="animate-slide-up">
-            <div className="flex justify-between items-center mb-8">
-              <div>
-                <h2 className="text-3xl font-bold text-gray-900">
-                  Gunpla Collection
-                </h2>
-                <p className="text-gray-600 mt-1">
-                  {total} models available with build instructions
-                </p>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
-              {kits.map((kit, index) => (
-                <KitCard key={kit.id} kit={kit} index={index} />
-              ))}
-            </div>
-
-            {hasMoreItems(kits.length, total) && (
-              <div className="text-center mt-10">
-                <button
-                  type="button"
-                  onClick={() => void loadMoreCollection()}
-                  disabled={collectionLoadingMore}
-                  className="px-6 py-3 bg-white border border-gray-300 rounded-xl font-semibold text-gray-800 hover:bg-gray-50 disabled:opacity-60"
-                >
-                  {collectionLoadingMore ? "Loading..." : "Load more"}
-                </button>
-              </div>
-            )}
-          </div>
-        )}
-      </main>
-
-      <footer className="bg-gray-900 text-white mt-16">
-        <div className="container mx-auto px-4 sm:px-6 lg:px-8 py-8">
-          <div className="text-center">
-            <div className="flex items-center justify-center space-x-3 mb-4">
-              <div className="w-8 h-8 gradient-gundam rounded-lg flex items-center justify-center">
-                <span className="text-sm">🤖</span>
-              </div>
-              <span className="text-lg font-bold">Gunpla Platform</span>
-            </div>
-            <p className="text-gray-400 text-sm">
-              Building the future of Gunpla documentation, one model at a time.
-            </p>
-          </div>
-        </div>
-      </footer>
-    </div>
+    <Suspense fallback={<HomeFallback />}>
+      <HomeContent />
+    </Suspense>
   );
 }

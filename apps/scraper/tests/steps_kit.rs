@@ -22,6 +22,7 @@ async fn single_kit_without_pages_fails(pool: PgPool) -> sqlx::Result<()> {
         crawled_at: Utc::now(),
         manual_ready_at: None,
         has_manual: false,
+        step_count: 0,
     };
     upsert_kit(&pool, &kit).await.unwrap();
 
@@ -57,6 +58,7 @@ fn kit_with_pages(id: i64) -> Kit {
         crawled_at: Utc::now(),
         manual_ready_at: None,
         has_manual: false,
+        step_count: 0,
     }
 }
 

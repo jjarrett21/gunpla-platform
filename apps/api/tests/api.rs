@@ -3,7 +3,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use chrono::Utc;
 use gunpla_api::app;
-use gunpla_db::{publish_kit, upsert_kit, Kit, PageImage, Step, StepImage};
+use gunpla_db::{publish_kit, replace_steps, upsert_kit, Kit, PageImage, Step, StepImage};
 use gunpla_store::{FsStore, Store};
 use http_body_util::BodyExt;
 use sqlx::PgPool;
@@ -82,6 +82,7 @@ fn sample_kit(id: i64, name: &str, name_en: Option<&str>, is_gunpla: bool) -> Ki
         crawled_at: Utc::now(),
         manual_ready_at: None,
         has_manual: false,
+        step_count: 0,
     }
 }
 
@@ -95,6 +96,90 @@ fn temp_fs_store() -> (tempfile::TempDir, Arc<dyn Store>) {
         root: dir.path().to_path_buf(),
     });
     (dir, store)
+}
+
+async fn seed_acceptance_kits(pool: &PgPool) {
+    let specs: [(i64, &str, Option<&str>, &str, Option<&str>); 10] = [
+        (
+            1,
+            "ウイングガンダムゼロEW",
+            Some("MG 1/100 WING GUNDAM ZERO EW"),
+            "w1",
+            Some("MG"),
+        ),
+        (2, "ザクII", Some("MG 1/100 ZAKU II Ver.2.0"), "z2", Some("MG")),
+        (3, "ザクII HG", Some("HG 1/144 ZAKU II"), "z3", Some("HG")),
+        (4, "HG 1/144 ガンダム・エアリアル", Some("HG 1/144 GUNDAM AERIAL"), "a4", Some("HG")),
+        (
+            5,
+            "RX-78-2",
+            Some("RG 1/144 RX-78-2 GUNDAM"),
+            "rx5",
+            Some("RG"),
+        ),
+        (
+            6,
+            "ストライクフリーダム",
+            Some("HG 1/144 STRIKE FREEDOM GUNDAM"),
+            "sf6",
+            Some("HG"),
+        ),
+        (7, "νガンダム", Some("MG 1/100 ν GUNDAM Ver.Ka"), "nu7", Some("MG")),
+        (
+            8,
+            "バルバトス",
+            Some("HG 1/144 GUNDAM BARBATOS LUPUS"),
+            "b8",
+            Some("HG"),
+        ),
+        (
+            9,
+            "限定",
+            Some("RG 1/144 THE GUNDAM BASE LIMITED RX-78-2 GUNDAM"),
+            "gb9",
+            Some("RG"),
+        ),
+        (
+            10,
+            "エアリアル改修型",
+            Some("HG 1/144 GUNDAM AERIAL REBUILD"),
+            "a10",
+            Some("HG"),
+        ),
+    ];
+
+    for (id, name, name_en, code, grade) in specs {
+        let kit = Kit {
+            id,
+            name: name.to_string(),
+            name_en: name_en.map(|s| s.to_string()),
+            product_code: code.to_string(),
+            brand: grade.unwrap_or("HG").to_string(),
+            series: "series".to_string(),
+            grade: grade.map(|s| s.to_string()),
+            is_gunpla: true,
+            release_date: Some(format!("2020-{id:02}")),
+            image_url: format!("https://example.com/{id}.jpg"),
+            pdf_url: None,
+            page_count: None,
+            crawled_at: Utc::now(),
+            manual_ready_at: None,
+            has_manual: false,
+            step_count: 0,
+        };
+        upsert_kit(pool, &kit).await.unwrap();
+    }
+
+    sqlx::query(
+        "UPDATE kits SET manual_ready_at = now() WHERE id BETWEEN 1 AND 9",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE kits SET manual_ready_at = NULL WHERE id = 10")
+        .execute(pool)
+        .await
+        .unwrap();
 }
 
 async fn seed(pool: &PgPool) -> i64 {
@@ -279,6 +364,222 @@ async fn list_kits_rejects_bad_query_params(pool: PgPool) -> sqlx::Result<()> {
 }
 
 #[sqlx::test(migrations = "../../crates/gunpla-db/migrations")]
+async fn list_supports_manual_filter(pool: PgPool) -> sqlx::Result<()> {
+    seed_acceptance_kits(&pool).await;
+    let (_dir, store) = temp_fs_store();
+    let router = test_router(pool, store);
+
+    let response = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/kits")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let json = body_json(response).await;
+    assert_eq!(json["total"], 10);
+
+    for manual in ["1", "true"] {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/kits?manual={manual}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let json = body_json(response).await;
+        assert_eq!(json["total"], 9);
+        let ids: Vec<i64> = json["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|k| k["id"].as_i64().unwrap())
+            .collect();
+        assert!(!ids.contains(&10));
+    }
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../crates/gunpla-db/migrations")]
+async fn list_rejects_bad_sort(pool: PgPool) -> sqlx::Result<()> {
+    seed(&pool).await;
+    let (_dir, store) = temp_fs_store();
+    let router = test_router(pool, store);
+
+    let response = router
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/kits?sort=not-a-sort")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../crates/gunpla-db/migrations")]
+async fn list_rejects_empty_or_padded_sort_and_accepts_50_long_ids(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    seed(&pool).await;
+    let (_dir, store) = temp_fs_store();
+    let router = test_router(pool, store);
+    let fifty: String = (5500..5550).map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+    for (uri, want) in [
+        ("/api/v1/kits?sort=".to_string(), StatusCode::BAD_REQUEST),
+        ("/api/v1/kits?sort=%20newest".to_string(), StatusCode::BAD_REQUEST),
+        (format!("/api/v1/kits?ids={fifty}"), StatusCode::OK),
+    ] {
+        let response = router
+            .clone()
+            .oneshot(Request::builder().uri(&uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), want, "{uri}");
+    }
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../crates/gunpla-db/migrations")]
+async fn list_rejects_more_than_50_ids(pool: PgPool) -> sqlx::Result<()> {
+    seed(&pool).await;
+    let (_dir, store) = temp_fs_store();
+    let router = test_router(pool, store);
+
+    let too_many: String = (1..=51).map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+    let response = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/kits?ids={too_many}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    let response = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/kits?ids=1,foo")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    let response = router
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/kits?ids=")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../crates/gunpla-db/migrations")]
+async fn list_ids_returns_requested(pool: PgPool) -> sqlx::Result<()> {
+    seed_acceptance_kits(&pool).await;
+    let (_dir, store) = temp_fs_store();
+    let router = test_router(pool, store);
+
+    let response = router
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/kits?ids=3,8,999")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let json = body_json(response).await;
+    assert_eq!(json["total"], 2);
+    assert_eq!(json["page"], 1);
+    assert_eq!(json["per_page"], 50);
+    let mut ids: Vec<i64> = json["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|k| k["id"].as_i64().unwrap())
+        .collect();
+    ids.sort();
+    assert_eq!(ids, vec![3, 8]);
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../crates/gunpla-db/migrations")]
+async fn list_reports_fuzzy_flag(pool: PgPool) -> sqlx::Result<()> {
+    seed_acceptance_kits(&pool).await;
+    let (_dir, store) = temp_fs_store();
+    let router = test_router(pool, store);
+
+    let response = router
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/kits?q=barbatos%20lupis")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let json = body_json(response).await;
+    assert_eq!(json["fuzzy"], true);
+    assert_eq!(json["items"][0]["id"], 8);
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../crates/gunpla-db/migrations")]
+async fn get_kit_includes_step_count(pool: PgPool) -> sqlx::Result<()> {
+    let kit_id = 77_i64;
+    upsert_kit(
+        &pool,
+        &sample_kit(kit_id, "step count kit", Some("Step Count Kit"), true),
+    )
+    .await
+    .unwrap();
+    let steps: Vec<Step> = (0..4)
+        .map(|seq| step(kit_id, seq, 0, 1, (seq + 1) as i64))
+        .collect();
+    replace_steps(&pool, kit_id, &steps).await.unwrap();
+
+    let (_dir, store) = temp_fs_store();
+    let router = test_router(pool, store);
+
+    let response = router
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/kits/{kit_id}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let json = body_json(response).await;
+    assert_eq!(json["step_count"], 4);
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../crates/gunpla-db/migrations")]
 async fn build_404_when_not_ready(pool: PgPool) -> sqlx::Result<()> {
     let kit_id = seed(&pool).await;
     let (_dir, store) = temp_fs_store();
@@ -324,6 +625,7 @@ async fn build_returns_ordered_steps_with_boxes(pool: PgPool) -> sqlx::Result<()
         .unwrap();
 
     let (_dir, store) = temp_fs_store();
+    let pool_for_count = pool.clone();
     let router = test_router(pool, store);
 
     let response = router
@@ -339,6 +641,8 @@ async fn build_returns_ordered_steps_with_boxes(pool: PgPool) -> sqlx::Result<()
     let json = body_json(response).await;
     let steps_json = json["steps"].as_array().unwrap();
     assert_eq!(steps_json.len(), 3);
+    let kit = gunpla_db::get_kit(&pool_for_count, kit_id).await.unwrap().unwrap();
+    assert_eq!(kit.step_count, 3, "step_count must match the viewer's grouped steps");
     assert_eq!(steps_json[0]["seq"], 0);
     assert_eq!(steps_json[1]["seq"], 1);
     assert_eq!(steps_json[2]["seq"], 2);

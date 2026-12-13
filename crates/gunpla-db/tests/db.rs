@@ -19,6 +19,20 @@ fn sample_kit(id: i64, name: &str, name_en: Option<&str>, product_code: &str, is
         crawled_at: Utc::now(),
         manual_ready_at: None,
         has_manual: false,
+        step_count: 0,
+    }
+}
+
+fn default_kit_query() -> KitQuery {
+    KitQuery {
+        q: None,
+        grade: None,
+        gunpla_only: false,
+        manual_only: false,
+        sort: None,
+        ids: None,
+        page: 1,
+        per_page: 100,
     }
 }
 
@@ -33,19 +47,8 @@ async fn upsert_kit_inserts_then_updates(pool: PgPool) -> sqlx::Result<()> {
     let got = get_kit(&pool, 5545).await.unwrap().expect("kit exists");
     assert_eq!(got.name, "updated name");
 
-    let (_, total) = list_kits(
-        &pool,
-        &KitQuery {
-            q: None,
-            grade: None,
-            gunpla_only: false,
-            page: 1,
-            per_page: 100,
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(total, 1);
+    let page = list_kits(&pool, &default_kit_query()).await.unwrap();
+    assert_eq!(page.total, 1);
     Ok(())
 }
 
@@ -76,35 +79,29 @@ async fn list_kits_matches_name_en_name_and_code(pool: PgPool) -> sqlx::Result<(
     upsert_kit(&pool, &kit).await.unwrap();
 
     for q in ["zaku", "ザク", "2815193"] {
-        let (kits, total) = list_kits(
+        let page = list_kits(
             &pool,
             &KitQuery {
                 q: Some(q.to_string()),
-                grade: None,
-                gunpla_only: false,
-                page: 1,
-                per_page: 100,
+                ..default_kit_query()
             },
         )
         .await
         .unwrap();
-        assert_eq!(total, 1, "query {q}");
-        assert_eq!(kits.len(), 1);
+        assert_eq!(page.total, 1, "query {q}");
+        assert_eq!(page.items.len(), 1);
     }
 
-    let (_, total) = list_kits(
+    let page = list_kits(
         &pool,
         &KitQuery {
             q: Some("barbatos".to_string()),
-            grade: None,
-            gunpla_only: false,
-            page: 1,
-            per_page: 100,
+            ..default_kit_query()
         },
     )
     .await
     .unwrap();
-    assert_eq!(total, 0);
+    assert_eq!(page.total, 0);
     Ok(())
 }
 
@@ -116,34 +113,30 @@ async fn list_kits_gunpla_only_and_paging(pool: PgPool) -> sqlx::Result<()> {
         upsert_kit(&pool, &kit).await.unwrap();
     }
 
-    let (_, total) = list_kits(
+    let page = list_kits(
         &pool,
         &KitQuery {
-            q: None,
-            grade: None,
             gunpla_only: true,
-            page: 1,
-            per_page: 100,
+            ..default_kit_query()
         },
     )
     .await
     .unwrap();
-    assert_eq!(total, 25);
+    assert_eq!(page.total, 25);
 
-    let (page2, total2) = list_kits(
+    let page2 = list_kits(
         &pool,
         &KitQuery {
-            q: None,
-            grade: None,
             gunpla_only: true,
             page: 2,
             per_page: 24,
+            ..default_kit_query()
         },
     )
     .await
     .unwrap();
-    assert_eq!(total2, 25);
-    assert_eq!(page2.len(), 1);
+    assert_eq!(page2.total, 25);
+    assert_eq!(page2.items.len(), 1);
     Ok(())
 }
 
@@ -238,7 +231,13 @@ async fn replace_pages_sets_page_count(pool: PgPool) -> sqlx::Result<()> {
     Ok(())
 }
 fn q(term: &str, page: i64) -> KitQuery {
-    KitQuery { q: Some(term.to_string()), grade: None, gunpla_only: false, page, per_page: 24 }
+    KitQuery {
+        q: Some(term.to_string()),
+        gunpla_only: false,
+        page,
+        per_page: 24,
+        ..default_kit_query()
+    }
 }
 
 fn page(kit_id: i64, page_no: i64) -> Page {
@@ -249,16 +248,19 @@ fn page(kit_id: i64, page_no: i64) -> Page {
 async fn search_wildcards_are_literal(pool: PgPool) -> sqlx::Result<()> {
     upsert_kit(&pool, &sample_kit(1, "MG Zaku", None, "111", true)).await.unwrap();
     upsert_kit(&pool, &sample_kit(2, "HG 100% Gundam", None, "222", true)).await.unwrap();
-    assert_eq!(list_kits(&pool, &q("%", 1)).await.unwrap().1, 1);
-    assert_eq!(list_kits(&pool, &q("_", 1)).await.unwrap().1, 0);
+    assert_eq!(list_kits(&pool, &q("%", 1)).await.unwrap().total, 2);
+    assert_eq!(list_kits(&pool, &q("_", 1)).await.unwrap().total, 2);
     Ok(())
 }
 
 #[sqlx::test(migrations = "./migrations")]
 async fn huge_or_zero_page_does_not_panic(pool: PgPool) -> sqlx::Result<()> {
     upsert_kit(&pool, &sample_kit(1, "MG Zaku", None, "111", true)).await.unwrap();
-    assert_eq!(list_kits(&pool, &q("zaku", i64::MAX)).await.unwrap().0.len(), 0);
-    assert_eq!(list_kits(&pool, &q("zaku", 0)).await.unwrap().0.len(), 1);
+    assert_eq!(
+        list_kits(&pool, &q("zaku", i64::MAX)).await.unwrap().items.len(),
+        0
+    );
+    assert_eq!(list_kits(&pool, &q("zaku", 0)).await.unwrap().items.len(), 1);
     Ok(())
 }
 
